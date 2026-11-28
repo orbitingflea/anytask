@@ -326,3 +326,116 @@ def test_lone_surrogate_create_does_not_create_root(tmp_path: Path) -> None:
     with pytest.raises(ValidationError, match="surrogate"):
         store.create(title="ok", body="a\ud800b")
     assert not root.exists()
+
+
+def test_dir_fd_enabled_on_posix() -> None:
+    if os.name == "posix" and hasattr(os, "O_DIRECTORY"):
+        assert _store._SUPPORTS_DIR_FD is True
+
+
+def test_link_uses_follow_symlinks_false_and_rejects_symlink_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "outside.txt"
+    target.write_text("data", encoding="utf-8")
+    (tmp_path / ".sym-tmp").symlink_to(target)
+
+    with _store.open_root_dir(tmp_path, create=False) as pinned:
+        assert pinned is not None
+        with pytest.raises(ValidationError, match="symlink"):
+            pinned.link(".sym-tmp", "t-1.md")
+
+    seen_follow: list[bool | None] = []
+    real_link = os.link
+    if real_link in os.supports_follow_symlinks:
+
+        def _spy_link(*args: Any, **kwargs: Any) -> None:
+            seen_follow.append(kwargs.get("follow_symlinks"))
+            real_link(*args, **kwargs)
+
+        monkeypatch.setattr(os, "link", _spy_link)
+        monkeypatch.setattr(os, "supports_follow_symlinks", {_spy_link})
+        store = TaskStore(tmp_path)
+        store.create(title="Check link")
+        assert seen_follow == [False]
+
+
+def test_fallback_read_retries_concurrent_replace_and_rejects_in_root_symlink_swap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_store, "_SUPPORTS_DIR_FD", False)
+    store = TaskStore(tmp_path)
+    store.create(title="v1")
+
+    # Simulate an atomic os.replace between lstat and open (succeeds on retry).
+    real_open = os.open
+    replaced = False
+
+    def _open_after_replace(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        nonlocal replaced
+        if not replaced and str(path).endswith("t-1.md") and flags & os.O_WRONLY == 0:
+            replaced = True
+            new_tmp = tmp_path / ".swap"
+            new_tmp.write_text(
+                "---\n"
+                "id: t-1\n"
+                "title: v2\n"
+                "state: todo\n"
+                "created_at: 2026-11-28T22:00:00Z\n"
+                "updated_at: 2026-11-28T22:00:01Z\n"
+                "---\n",
+                encoding="utf-8",
+            )
+            os.replace(new_tmp, tmp_path / "t-1.md")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", _open_after_replace)
+    assert store.get("t-1").title == "v2"
+    assert replaced is True
+
+    # Simulate rename-inside-root + symlink swap pointing to moved file (same inode).
+    swapped = False
+
+    def _open_with_symlink_swap(
+        path: Any, flags: int, *args: Any, **kwargs: Any
+    ) -> int:
+        nonlocal swapped
+        fd = real_open(path, flags, *args, **kwargs)
+        if not swapped and str(path).endswith("t-1.md"):
+            swapped = True
+            moved = tmp_path / "moved.md"
+            os.rename(tmp_path / "t-1.md", moved)
+            (tmp_path / "t-1.md").symlink_to(moved)
+        return fd
+
+    monkeypatch.setattr(os, "open", _open_with_symlink_swap)
+    with pytest.raises(ValidationError, match="symlink"):
+        store.get("t-1")
+
+
+def test_write_temp_rejects_zero_byte_write_and_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(os, "write", lambda _fd, _buf: 0)
+    with _store.open_root_dir(tmp_path, create=False) as pinned:
+        assert pinned is not None
+        with pytest.raises(OSError, match="zero-byte write"):
+            pinned.write_temp(b"abc")
+    leftovers = [
+        p.name for p in tmp_path.iterdir() if p.name.startswith(".anytask-tmp-")
+    ]
+    assert leftovers == []
+
+
+def test_symlink_loop_root_and_ancestor_raise_validation_error(tmp_path: Path) -> None:
+    loop_a = tmp_path / "a"
+    loop_b = tmp_path / "b"
+    loop_a.symlink_to(loop_b)
+    loop_b.symlink_to(loop_a)
+
+    for candidate in (loop_a, loop_a / "child"):
+        store = TaskStore(candidate)
+        with pytest.raises(ValidationError, match="symlink loop"):
+            store.create(title="Loop")
+        with pytest.raises(ValidationError, match="symlink loop"):
+            store.list()

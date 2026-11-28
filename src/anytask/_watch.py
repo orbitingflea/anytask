@@ -21,13 +21,15 @@ EventCallback = Callable[[TaskEvent], None]
 
 
 def validate_interval(interval: float) -> float:
-    if (
-        isinstance(interval, bool)
-        or not isinstance(interval, (int, float))
-        or not math.isfinite(interval)
-        or interval <= 0
-        or interval > threading.TIMEOUT_MAX
-    ):
+    if isinstance(interval, bool) or not isinstance(interval, (int, float)):
+        raise ValidationError(
+            f"interval must be finite, > 0, and <= {threading.TIMEOUT_MAX}: {interval!r}"
+        )
+    if isinstance(interval, float) and not math.isfinite(interval):
+        raise ValidationError(
+            f"interval must be finite, > 0, and <= {threading.TIMEOUT_MAX}: {interval!r}"
+        )
+    if interval <= 0 or interval > threading.TIMEOUT_MAX:
         raise ValidationError(
             f"interval must be finite, > 0, and <= {threading.TIMEOUT_MAX}: {interval!r}"
         )
@@ -154,5 +156,10 @@ def watch_tasks(
     on_error: ErrorCallback | None = None,
 ) -> None:
     checked = validate_interval(interval)
+    stopper = stop_event if stop_event is not None else threading.Event()
+    if stopper.is_set():
+        return
     watcher = TaskWatcher(root, emit_initial=emit_initial, on_error=on_error)
-    watcher.watch(callback, interval=checked, stop_event=stop_event)
+    if not emit_initial and stopper.wait(checked):
+        return
+    watcher.watch(callback, interval=checked, stop_event=stopper)

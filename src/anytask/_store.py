@@ -4,7 +4,7 @@ import errno
 import os
 import secrets
 import stat
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -38,6 +38,7 @@ class _UnsetType:
 _UNSET = _UnsetType()
 _MAX_CREATE_ATTEMPTS = 10_000
 _MAX_TMP_ATTEMPTS = 128
+_MAX_READ_RETRIES = 8
 
 _SUPPORTS_DIR_FD: bool = (
     hasattr(os, "O_DIRECTORY")
@@ -45,7 +46,7 @@ _SUPPORTS_DIR_FD: bool = (
     and os.open in os.supports_dir_fd
     and os.stat in os.supports_dir_fd
     and os.link in os.supports_dir_fd
-    and os.replace in os.supports_dir_fd
+    and os.rename in os.supports_dir_fd
     and os.unlink in os.supports_dir_fd
 )
 _NON_REGULAR_ERRNOS: frozenset[int] = frozenset(
@@ -56,12 +57,14 @@ _NON_REGULAR_ERRNOS: frozenset[int] = frozenset(
 
 
 def default_root() -> Path:
-    configured = os.environ.get(ENV_ROOT, "").strip()
+    configured = os.environ.get(ENV_ROOT, "")
     if configured:
+        if not configured.strip():
+            raise ValidationError(f"{ENV_ROOT} must be non-empty")
         return Path(configured).expanduser()
-    xdg = os.environ.get("XDG_DATA_HOME", "").strip()
-    if xdg:
-        return Path(xdg).expanduser() / "anytask"
+    xdg = os.environ.get("XDG_DATA_HOME", "")
+    if xdg and os.path.isabs(xdg):
+        return Path(xdg) / "anytask"
     return Path.home() / ".local" / "share" / "anytask"
 
 
@@ -107,7 +110,6 @@ class _PinnedDir:
         return st
 
     def read_regular_text(self, name: str) -> str:
-        pre_st = self.ensure_regular_entry(name)
         flags = (
             os.O_RDONLY
             | getattr(os, "O_NOFOLLOW", 0)
@@ -115,42 +117,64 @@ class _PinnedDir:
             | getattr(os, "O_BINARY", 0)
             | getattr(os, "O_CLOEXEC", 0)
         )
-        try:
-            if self._dir_fd is not None:
-                fd = os.open(name, flags, dir_fd=self._dir_fd)
-            else:
-                fd = os.open(self._entry_path(name), flags)
-        except FileNotFoundError:
-            raise
-        except OSError as exc:
-            if exc.errno == errno.ELOOP:
-                raise ValidationError(f"task file cannot be a symlink: {name}") from exc
-            if exc.errno in _NON_REGULAR_ERRNOS:
-                raise ValidationError(
-                    f"task path must be a regular file: {name}"
-                ) from exc
-            raise
-        try:
-            fst = os.fstat(fd)
-            if not stat.S_ISREG(fst.st_mode):
-                raise ValidationError(f"task path must be a regular file: {name}")
-            if self._dir_fd is None:
-                if not os.path.samestat(pre_st, fst):
+        attempts = 1 if self._dir_fd is not None else _MAX_READ_RETRIES
+        raw: bytes | None = None
+        for _ in range(attempts):
+            pre_st = self.ensure_regular_entry(name)
+            try:
+                if self._dir_fd is not None:
+                    fd = os.open(name, flags, dir_fd=self._dir_fd)
+                else:
+                    fd = os.open(self._entry_path(name), flags)
+            except FileNotFoundError:
+                raise
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
                     raise ValidationError(
-                        f"task file changed concurrently during open: {name}"
-                    )
-                resolved = Path(os.path.realpath(self._entry_path(name)))
-                if not resolved.is_relative_to(self._base_dir):
-                    raise ValidationError(f"task file escapes root: {name}")
-            chunks: list[bytes] = []
-            while True:
-                chunk = os.read(fd, 65536)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-            raw = b"".join(chunks)
-        finally:
-            os.close(fd)
+                        f"task file cannot be a symlink: {name}"
+                    ) from exc
+                if exc.errno in _NON_REGULAR_ERRNOS:
+                    raise ValidationError(
+                        f"task path must be a regular file: {name}"
+                    ) from exc
+                raise
+            try:
+                fst = os.fstat(fd)
+                if not stat.S_ISREG(fst.st_mode):
+                    raise ValidationError(f"task path must be a regular file: {name}")
+                if self._dir_fd is None:
+                    if not os.path.samestat(pre_st, fst):
+                        continue
+                    try:
+                        post_st = self.ensure_regular_entry(name)
+                        entry_path = self._entry_path(name)
+                        resolved = Path(os.path.realpath(entry_path, strict=True))
+                    except FileNotFoundError:
+                        continue
+                    except OSError as exc:
+                        if exc.errno == errno.ELOOP:
+                            raise ValidationError(
+                                f"task file cannot be a symlink: {name}"
+                            ) from exc
+                        raise
+                    if not os.path.samestat(fst, post_st):
+                        continue
+                    if resolved != entry_path:
+                        raise ValidationError(
+                            f"task file cannot be a symlink or escape root: {name}"
+                        )
+                chunks: list[bytes] = []
+                while True:
+                    chunk = os.read(fd, 65536)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                raw = b"".join(chunks)
+                break
+            finally:
+                os.close(fd)
+        if raw is None:
+            raise AnytaskError(f"task file changed concurrently during open: {name}")
         try:
             return raw.decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -185,7 +209,12 @@ class _PinnedDir:
             view = memoryview(payload)
             written = 0
             while written < len(view):
-                written += os.write(fd, view[written:])
+                chunk_written = os.write(fd, view[written:])
+                if chunk_written <= 0:
+                    raise OSError(
+                        errno.EIO, "zero-byte write while saving temporary task file"
+                    )
+                written += chunk_written
             os.fsync(fd)
             close_attempted = True
             os.close(fd)
@@ -200,7 +229,23 @@ class _PinnedDir:
         return tmp_name
 
     def link(self, src: str, dst: str) -> None:
-        if self._dir_fd is not None:
+        self.ensure_regular_entry(src)
+        if os.link in os.supports_follow_symlinks:
+            if self._dir_fd is not None:
+                os.link(
+                    src,
+                    dst,
+                    src_dir_fd=self._dir_fd,
+                    dst_dir_fd=self._dir_fd,
+                    follow_symlinks=False,
+                )
+            else:
+                os.link(
+                    self._entry_path(src),
+                    self._entry_path(dst),
+                    follow_symlinks=False,
+                )
+        elif self._dir_fd is not None:
             os.link(src, dst, src_dir_fd=self._dir_fd, dst_dir_fd=self._dir_fd)
         else:
             os.link(self._entry_path(src), self._entry_path(dst))
@@ -248,45 +293,49 @@ def _open_dir_fd(root: Path) -> int | None:
         raise
 
 
-@contextmanager
-def open_root_dir(root: Path, *, create: bool) -> Iterator[_PinnedDir | None]:
-    if create:
+def _validate_existing_root(root: Path) -> None:
+    try:
+        lst = os.lstat(root)
+    except FileNotFoundError:
+        return
+    except NotADirectoryError as exc:
+        raise ValidationError(f"task root is not a directory: {root}") from exc
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValidationError(f"task root symlink loop: {root}") from exc
+        raise
+    if stat.S_ISLNK(lst.st_mode):
         try:
-            lst = os.lstat(root)
+            target_st = os.stat(root)
         except FileNotFoundError:
-            lst = None
+            raise ValidationError(f"task root is a dangling symlink: {root}") from None
         except NotADirectoryError as exc:
             raise ValidationError(f"task root is not a directory: {root}") from exc
-        if lst is not None:
-            if stat.S_ISLNK(lst.st_mode):
-                try:
-                    target_st = os.stat(root)
-                except FileNotFoundError:
-                    raise ValidationError(
-                        f"task root is a dangling symlink: {root}"
-                    ) from None
-                except NotADirectoryError as exc:
-                    raise ValidationError(
-                        f"task root is not a directory: {root}"
-                    ) from exc
-                except OSError as exc:
-                    if exc.errno == errno.ELOOP:
-                        raise ValidationError(
-                            f"task root symlink loop: {root}"
-                        ) from exc
-                    raise
-                if not stat.S_ISDIR(target_st.st_mode):
-                    raise ValidationError(f"task root is not a directory: {root}")
-            elif not stat.S_ISDIR(lst.st_mode):
-                raise ValidationError(f"task root is not a directory: {root}")
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise ValidationError(f"task root symlink loop: {root}") from exc
+            raise
+        if not stat.S_ISDIR(target_st.st_mode):
+            raise ValidationError(f"task root is not a directory: {root}")
+    elif not stat.S_ISDIR(lst.st_mode):
+        raise ValidationError(f"task root is not a directory: {root}")
+
+
+@contextmanager
+def open_root_dir(
+    root: Path, *, create: bool
+) -> Generator[_PinnedDir | None, None, None]:
+    if create:
+        _validate_existing_root(root)
         try:
             root.mkdir(parents=True, exist_ok=True)
         except (FileExistsError, NotADirectoryError) as exc:
-            if _is_symlink_path(root) and not root.exists():
-                raise ValidationError(
-                    f"task root is a dangling symlink: {root}"
-                ) from exc
+            _validate_existing_root(root)
             raise ValidationError(f"task root is not a directory: {root}") from exc
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise ValidationError(f"task root symlink loop: {root}") from exc
+            raise
 
     if _SUPPORTS_DIR_FD:
         dir_fd = _open_dir_fd(root)

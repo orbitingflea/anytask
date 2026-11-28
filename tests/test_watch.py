@@ -114,7 +114,16 @@ def test_watch_tasks_stops_and_validates_interval(
 ) -> None:
     (tmp_path / "t-1.md").write_text("corrupt", encoding="utf-8")
     errors: list[tuple[Path, Exception]] = []
-    for bad in (0, -1.0, float("nan"), float("inf"), threading.TIMEOUT_MAX + 1.0, True):
+    for bad in (
+        0,
+        -1.0,
+        float("nan"),
+        float("inf"),
+        threading.TIMEOUT_MAX + 1.0,
+        10**400,
+        -(10**400),
+        True,
+    ):
         with pytest.raises(ValidationError):
             watch_tasks(
                 tmp_path,
@@ -186,3 +195,40 @@ def test_watcher_handles_huge_id_and_dangling_root_symlink(tmp_path: Path) -> No
     root.symlink_to(tmp_path / "missing-target")
     with pytest.raises(ValidationError, match="dangling symlink"):
         watcher.poll()
+
+
+def test_watch_tasks_no_double_poll_and_respects_preset_stop(tmp_path: Path) -> None:
+    (tmp_path / "t-1.md").write_text("corrupt", encoding="utf-8")
+    errors: list[tuple[Path, Exception]] = []
+
+    preset_stop = threading.Event()
+    preset_stop.set()
+    watch_tasks(
+        tmp_path,
+        lambda _e: None,
+        interval=0.5,
+        stop_event=preset_stop,
+        on_error=lambda p, e: errors.append((p, e)),
+    )
+    assert errors == []
+
+    class _StopOnFirstWait(threading.Event):
+        def __init__(self) -> None:
+            super().__init__()
+            self.waits: list[float | None] = []
+
+        def wait(self, timeout: float | None = None) -> bool:
+            self.waits.append(timeout)
+            self.set()
+            return True
+
+    stopper = _StopOnFirstWait()
+    watch_tasks(
+        tmp_path,
+        lambda _e: None,
+        interval=60.0,
+        stop_event=stopper,
+        on_error=lambda p, e: errors.append((p, e)),
+    )
+    assert stopper.waits == [60.0]
+    assert len(errors) == 1

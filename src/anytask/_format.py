@@ -40,6 +40,10 @@ def _parse_scalar(raw: str, field: str) -> str:
     trimmed = raw.strip(" ")
     if not trimmed:
         raise ValidationError(f"empty value for {field!r}")
+    if trimmed[0].isspace() or trimmed[-1].isspace():
+        raise ValidationError(
+            f"disallowed non-ASCII or control whitespace in {field!r}"
+        )
     if trimmed.startswith('"'):
         if len(trimmed) < 2 or not trimmed.endswith('"'):
             raise ValidationError(f"invalid quoted string for {field!r}")
@@ -105,7 +109,7 @@ def _split_frontmatter(text: str) -> tuple[list[str], str]:
         else:
             line = text[pos:nl]
             next_pos = nl + 1
-        stripped_cr = line.removesuffix("\r")
+        stripped_cr = line.removesuffix("\r") if nl != -1 else line
         if "\r" in stripped_cr:
             raise ValidationError("bare carriage return inside frontmatter")
         if stripped_cr == "---":
@@ -147,6 +151,9 @@ def parse_task(text: str, *, expected_id: str | None = None) -> Task:
         if key in scalars or (key == "projects" and projects is not None):
             raise ValidationError(f"duplicate frontmatter key: {key!r}")
 
+        if raw_value and raw_value[0] != " ":
+            raise ValidationError(f"missing space after colon for {key!r}")
+
         if key == "projects":
             trimmed = raw_value.strip(" ")
             if trimmed == "[]":
@@ -159,8 +166,6 @@ def parse_task(text: str, *, expected_id: str | None = None) -> Task:
                     "projects must be '[]' or an indented YAML block list"
                 )
         else:
-            if raw_value and raw_value[0] != " ":
-                raise ValidationError(f"missing space after colon for {key!r}")
             scalars[key] = _parse_scalar(raw_value, key)
 
     if in_projects and not projects:

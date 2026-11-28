@@ -157,11 +157,28 @@ def test_default_root_resolution(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("ANYTASK_ROOT", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", "relative/dir")
+    assert default_root() == Path.home() / ".local" / "share" / "anytask"
+
+    monkeypatch.setenv("XDG_DATA_HOME", f" {tmp_path / 'xdg'}")
+    assert default_root() == Path.home() / ".local" / "share" / "anytask"
+
+    spaced_xdg = f"{tmp_path / 'xdg'} "
+    monkeypatch.setenv("XDG_DATA_HOME", spaced_xdg)
+    assert default_root() == Path(spaced_xdg) / "anytask"
+
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
     assert default_root() == tmp_path / "xdg" / "anytask"
 
-    monkeypatch.setenv("ANYTASK_ROOT", str(tmp_path / "explicit"))
-    assert default_root() == tmp_path / "explicit"
+    spaced_root = f"{tmp_path / 'explicit'} "
+    monkeypatch.setenv("ANYTASK_ROOT", spaced_root)
+    assert default_root() == Path(spaced_root)
+
+    monkeypatch.setenv("ANYTASK_ROOT", "   ")
+    from anytask import ValidationError
+
+    with pytest.raises(ValidationError, match="ANYTASK_ROOT"):
+        default_root()
 
 
 def test_cli_watch_exits_zero_on_keyboard_interrupt(

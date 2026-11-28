@@ -280,3 +280,84 @@ def test_rejects_huge_task_id_as_validation_error() -> None:
     )
     with pytest.raises(ValidationError, match="invalid task id"):
         parse_task(raw, expected_id="t-1")
+
+
+@pytest.mark.parametrize(
+    "bad_line",
+    [
+        "ask: \u00a0null",
+        "ask: null\u00a0",
+        "ask: \u3000null",
+        "ask: \u00a0~",
+        'title: \u00a0"hello"',
+        'title: "hello"\u00a0',
+        "projects:[]",
+    ],
+)
+def test_rejects_non_ascii_ws_around_scalars_and_compact_projects(
+    bad_line: str,
+) -> None:
+    if bad_line.startswith("ask:"):
+        raw = (
+            "---\n"
+            "id: t-1\n"
+            "title: ok\n"
+            "state: blocked\n"
+            f"{bad_line}\n"
+            "created_at: 2026-11-28T22:00:00Z\n"
+            "updated_at: 2026-11-28T22:00:00Z\n"
+            "---\n"
+        )
+    elif bad_line.startswith("title:"):
+        raw = (
+            "---\n"
+            "id: t-1\n"
+            f"{bad_line}\n"
+            "state: todo\n"
+            "created_at: 2026-11-28T22:00:00Z\n"
+            "updated_at: 2026-11-28T22:00:00Z\n"
+            "---\n"
+        )
+    else:
+        raw = (
+            "---\n"
+            "id: t-1\n"
+            "title: ok\n"
+            "state: todo\n"
+            f"{bad_line}\n"
+            "created_at: 2026-11-28T22:00:00Z\n"
+            "updated_at: 2026-11-28T22:00:00Z\n"
+            "---\n"
+        )
+    with pytest.raises(ValidationError):
+        parse_task(raw, expected_id="t-1")
+
+
+def test_rejects_trailing_bare_cr_on_eof_closing_delimiter() -> None:
+    raw = (
+        "---\n"
+        "id: t-1\n"
+        "title: Bare cr eof\n"
+        "state: todo\n"
+        "created_at: 2026-11-28T22:00:00Z\n"
+        "updated_at: 2026-11-28T22:00:00Z\n"
+        "---\r"
+    )
+    with pytest.raises(ValidationError, match="bare carriage return"):
+        parse_task(raw, expected_id="t-1")
+
+
+@pytest.mark.parametrize(
+    "bad_projects",
+    [123, "alpha", b"alpha", bytearray(), memoryview(b""), {"alpha": 1}],
+)
+def test_rejects_invalid_projects_container_types(bad_projects: object) -> None:
+    with pytest.raises(ValidationError, match="sequence of strings"):
+        make_task(
+            task_id="t-1",
+            title="ok",
+            state="todo",
+            projects=bad_projects,  # type: ignore[arg-type]
+            created_at="2026-11-28T22:00:00Z",
+            updated_at="2026-11-28T22:00:00Z",
+        )

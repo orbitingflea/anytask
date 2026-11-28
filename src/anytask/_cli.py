@@ -17,7 +17,7 @@ from anytask._types import (
     TaskEvent,
     ValidationError,
 )
-from anytask._watch import TaskWatcher, validate_interval
+from anytask._watch import validate_interval, watch_tasks
 
 
 def _read_body_arg(raw: str) -> str:
@@ -291,10 +291,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"anytask: {path.name}: {exc}", file=sys.stderr, flush=True)
 
             try:
-                watcher = TaskWatcher(
-                    root, emit_initial=args.emit_initial, on_error=_report_error
+                watch_tasks(
+                    root,
+                    _emit_line,
+                    interval=interval,
+                    emit_initial=args.emit_initial,
+                    on_error=_report_error,
                 )
-                watcher.watch(_emit_line, interval=interval)
             except KeyboardInterrupt:
                 return 0
             return 0
