@@ -22,10 +22,11 @@ _REQUIRED_KEYS: frozenset[str] = frozenset(
     {"id", "title", "state", "created_at", "updated_at"}
 )
 _KEY_RE: re.Pattern[str] = re.compile(r"^([a-z][a-z0-9_]*):(.*)$")
-_LIST_ITEM_RE: re.Pattern[str] = re.compile(r"^[ \t]+-[ \t]+(.+)$")
+_LIST_ITEM_RE: re.Pattern[str] = re.compile(r"^ +- +(.+)$")
 _SAFE_BARE_RE: re.Pattern[str] = re.compile(r"^[A-Za-z][A-Za-z0-9._/-]*$")
-_YAML_RESERVED: frozenset[str] = frozenset(
-    {"null", "Null", "NULL", "~", "true", "True", "TRUE", "false", "False", "FALSE"}
+_YAML_NULLS: frozenset[str] = frozenset({"null", "Null", "NULL", "~"})
+_YAML_RESERVED: frozenset[str] = _YAML_NULLS | frozenset(
+    {"true", "True", "TRUE", "false", "False", "FALSE"}
 )
 
 
@@ -36,10 +37,12 @@ def _dump_scalar(value: str) -> str:
 
 
 def _parse_scalar(raw: str, field: str) -> str:
-    trimmed = raw.strip()
+    trimmed = raw.strip(" ")
     if not trimmed:
         raise ValidationError(f"empty value for {field!r}")
     if trimmed.startswith('"'):
+        if len(trimmed) < 2 or not trimmed.endswith('"'):
+            raise ValidationError(f"invalid quoted string for {field!r}")
         try:
             decoded = json.loads(trimmed)
         except json.JSONDecodeError as exc:
@@ -54,6 +57,10 @@ def _parse_scalar(raw: str, field: str) -> str:
         if "'" in inner.replace("''", ""):
             raise ValidationError(f"invalid single-quoted string for {field!r}")
         return inner.replace("''", "'")
+    if trimmed in _YAML_NULLS:
+        raise ValidationError(
+            f"unquoted null value for {field!r}; quote literal text or omit field"
+        )
     return trimmed
 
 
@@ -141,7 +148,7 @@ def parse_task(text: str, *, expected_id: str | None = None) -> Task:
             raise ValidationError(f"duplicate frontmatter key: {key!r}")
 
         if key == "projects":
-            trimmed = raw_value.strip()
+            trimmed = raw_value.strip(" ")
             if trimmed == "[]":
                 projects = []
             elif trimmed == "":
@@ -152,7 +159,7 @@ def parse_task(text: str, *, expected_id: str | None = None) -> Task:
                     "projects must be '[]' or an indented YAML block list"
                 )
         else:
-            if raw_value and raw_value[0] not in (" ", "\t"):
+            if raw_value and raw_value[0] != " ":
                 raise ValidationError(f"missing space after colon for {key!r}")
             scalars[key] = _parse_scalar(raw_value, key)
 

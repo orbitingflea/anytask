@@ -17,20 +17,23 @@ from anytask._types import (
     TaskEvent,
     ValidationError,
 )
-from anytask._watch import TaskWatcher
+from anytask._watch import TaskWatcher, validate_interval
 
 
 def _read_body_arg(raw: str) -> str:
     if raw == "-":
-        return sys.stdin.read()
+        try:
+            return sys.stdin.read()
+        except UnicodeDecodeError as exc:
+            raise ValidationError("stdin is not valid UTF-8") from exc
     return raw
 
 
 def _env_projects() -> list[str]:
     raw = os.environ.get(ENV_PROJECT, "")
-    if not raw.strip():
+    if not raw.strip(" "):
         return []
-    return [part.strip() for part in raw.split(",") if part.strip()]
+    return [part.strip(" ") for part in raw.split(",") if part.strip(" ")]
 
 
 def _format_list_line(task: Task) -> str:
@@ -279,6 +282,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.cmd == "watch":
+            interval = validate_interval(args.interval)
 
             def _emit_line(event: TaskEvent) -> None:
                 print(_dump_json(event.to_dict()), flush=True)
@@ -286,15 +290,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             def _report_error(path: Path, exc: Exception) -> None:
                 print(f"anytask: {path.name}: {exc}", file=sys.stderr, flush=True)
 
-            watcher = TaskWatcher(
-                root, emit_initial=args.emit_initial, on_error=_report_error
-            )
-            watcher.watch(_emit_line, interval=args.interval)
+            try:
+                watcher = TaskWatcher(
+                    root, emit_initial=args.emit_initial, on_error=_report_error
+                )
+                watcher.watch(_emit_line, interval=interval)
+            except KeyboardInterrupt:
+                return 0
             return 0
 
         raise ValidationError(f"unknown command: {args.cmd}")
-    except KeyboardInterrupt:
-        return 0
     except (AnytaskError, OSError) as exc:
         print(f"anytask: {exc}", file=sys.stderr)
         return 1

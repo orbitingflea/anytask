@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -110,17 +109,34 @@ def test_watcher_detects_same_size_in_place_overwrite(tmp_path: Path) -> None:
     assert events[0].notify is True
 
 
-def test_watch_tasks_stops_and_validates_interval(tmp_path: Path) -> None:
-    with pytest.raises(ValidationError):
-        watch_tasks(tmp_path, lambda _e: None, interval=0)
-    with pytest.raises(ValidationError):
-        watch_tasks(tmp_path, lambda _e: None, interval=float("nan"))
-    with pytest.raises(ValidationError):
-        watch_tasks(tmp_path, lambda _e: None, interval=float("inf"))
+def test_watch_tasks_stops_and_validates_interval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "t-1.md").write_text("corrupt", encoding="utf-8")
+    errors: list[tuple[Path, Exception]] = []
+    for bad in (0, -1.0, float("nan"), float("inf"), threading.TIMEOUT_MAX + 1.0, True):
+        with pytest.raises(ValidationError):
+            watch_tasks(
+                tmp_path,
+                lambda _e: None,
+                interval=bad,
+                on_error=lambda p, e: errors.append((p, e)),
+            )
+    assert errors == []
+    (tmp_path / "t-1.md").unlink()
 
     seen: list[TaskEvent] = []
+    seeded = threading.Event()
     ready = threading.Event()
     stop = threading.Event()
+    orig_poll = TaskWatcher.poll
+
+    def _sync_poll(self: TaskWatcher) -> list[TaskEvent]:
+        result = orig_poll(self)
+        seeded.set()
+        return result
+
+    monkeypatch.setattr(TaskWatcher, "poll", _sync_poll)
 
     def _on_event(ev: TaskEvent) -> None:
         seen.append(ev)
@@ -133,7 +149,7 @@ def test_watch_tasks_stops_and_validates_interval(tmp_path: Path) -> None:
     )
     thread.start()
     try:
-        time.sleep(0.05)
+        assert seeded.wait(timeout=2.0)
         TaskStore(tmp_path).create(title="Live")
         assert ready.wait(timeout=2.0)
     finally:
@@ -142,3 +158,31 @@ def test_watch_tasks_stops_and_validates_interval(tmp_path: Path) -> None:
 
     assert not thread.is_alive()
     assert [e.task_id for e in seen] == ["t-1"]
+
+
+def test_watcher_handles_huge_id_and_dangling_root_symlink(tmp_path: Path) -> None:
+    root = tmp_path / "store"
+    store = TaskStore(root)
+    store.create(title="Ok")
+    errors: list[tuple[Path, Exception]] = []
+    watcher = TaskWatcher(root, on_error=lambda p, e: errors.append((p, e)))
+
+    (root / "t-1.md").write_text(
+        "---\n"
+        f"id: t-{'9' * 5000}\n"
+        "title: Huge\n"
+        "state: todo\n"
+        "created_at: 2026-11-28T22:00:00Z\n"
+        "updated_at: 2026-11-28T22:00:00Z\n"
+        "---\n",
+        encoding="utf-8",
+    )
+    assert watcher.poll() == []
+    assert len(errors) == 1
+    assert isinstance(errors[0][1], ValidationError)
+
+    (root / "t-1.md").unlink()
+    root.rmdir()
+    root.symlink_to(tmp_path / "missing-target")
+    with pytest.raises(ValidationError, match="dangling symlink"):
+        watcher.poll()

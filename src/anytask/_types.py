@@ -17,8 +17,21 @@ TASK_ID_RE: re.Pattern[str] = re.compile(r"^t-([1-9][0-9]*)$")
 _TIMESTAMP_RE: re.Pattern[str] = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$"
 )
-_EXTRA_LINE_BREAKS: frozenset[str] = frozenset("\x85\u2028\u2029")
 _UTC_EPOCH: datetime = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def _has_surrogate(text: str) -> bool:
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
+
+
+def _is_disallowed_inline(ch: str) -> bool:
+    code = ord(ch)
+    return (
+        code < 0x20
+        or 0x7F <= code <= 0x9F
+        or 0xD800 <= code <= 0xDFFF
+        or code in (0x2028, 0x2029)
+    )
 
 
 class AnytaskError(Exception):
@@ -89,7 +102,10 @@ def task_number(task_id: str) -> int:
     match = TASK_ID_RE.fullmatch(task_id)
     if match is None:
         raise ValidationError(f"invalid task id: {task_id!r}")
-    return int(match.group(1))
+    try:
+        return int(match.group(1))
+    except ValueError as exc:
+        raise ValidationError(f"invalid task id: {task_id!r}") from exc
 
 
 def validate_task_id(task_id: str) -> str:
@@ -106,11 +122,9 @@ def validate_state(state: str) -> TaskState:
 def validate_inline(value: str, field: str) -> str:
     if not isinstance(value, str):
         raise ValidationError(f"{field} must be a string")
-    if any(
-        ord(ch) < 0x20 or ord(ch) == 0x7F or ch in _EXTRA_LINE_BREAKS for ch in value
-    ):
+    if any(_is_disallowed_inline(ch) for ch in value):
         raise ValidationError(
-            f"{field} must be a single line without control characters"
+            f"{field} must be a single line without control characters or surrogates"
         )
     cleaned = value.strip()
     if not cleaned:
@@ -144,6 +158,8 @@ def validate_body(body: str) -> str:
         raise ValidationError("body must be a string")
     if "\x00" in body:
         raise ValidationError("body must not contain NUL bytes")
+    if _has_surrogate(body):
+        raise ValidationError("body must not contain lone UTF-16 surrogates")
     return body
 
 

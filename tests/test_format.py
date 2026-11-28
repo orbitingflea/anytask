@@ -129,12 +129,19 @@ def test_parse_rejects_expected_id_mismatch() -> None:
         "\x1b",
         "\x1c",
         "\x7f",
+        "\x80",
         "\x85",
+        "\x90",
+        "\x9b",
+        "\x9d",
+        "\x9f",
+        chr(0xD800),
+        chr(0xDFFF),
         "\u2028",
         "\u2029",
     ],
 )
-def test_rejects_control_and_linebreak_chars_in_inline_fields(bad_char: str) -> None:
+def test_rejects_control_linebreak_and_surrogate_chars(bad_char: str) -> None:
     with pytest.raises(ValidationError):
         make_task(
             task_id="t-1",
@@ -143,3 +150,133 @@ def test_rejects_control_and_linebreak_chars_in_inline_fields(bad_char: str) -> 
             created_at="2026-11-28T22:00:00Z",
             updated_at="2026-11-28T22:00:00Z",
         )
+
+
+def test_rejects_lone_surrogates_in_body_and_json_escape() -> None:
+    with pytest.raises(ValidationError, match="surrogate"):
+        make_task(
+            task_id="t-1",
+            title="ok",
+            state="todo",
+            body="bad\ud800body",
+            created_at="2026-11-28T22:00:00Z",
+            updated_at="2026-11-28T22:00:00Z",
+        )
+    raw = (
+        "---\n"
+        "id: t-1\n"
+        'title: "a\\ud800b"\n'
+        "state: todo\n"
+        "created_at: 2026-11-28T22:00:00Z\n"
+        "updated_at: 2026-11-28T22:00:00Z\n"
+        "---\n"
+    )
+    with pytest.raises(ValidationError, match="surrogate"):
+        parse_task(raw, expected_id="t-1")
+
+
+def test_rejects_unquoted_yaml_nulls_but_allows_quoted() -> None:
+    for token in ("null", "Null", "NULL", "~"):
+        blocked_raw = (
+            "---\n"
+            "id: t-1\n"
+            "title: Check null\n"
+            "state: blocked\n"
+            f"ask: {token}\n"
+            "created_at: 2026-11-28T22:00:00Z\n"
+            "updated_at: 2026-11-28T22:00:00Z\n"
+            "---\n"
+        )
+        with pytest.raises(ValidationError, match="unquoted null"):
+            parse_task(blocked_raw, expected_id="t-1")
+
+        status_raw = (
+            "---\n"
+            "id: t-1\n"
+            "title: Check null\n"
+            "state: todo\n"
+            f"status: {token}\n"
+            "created_at: 2026-11-28T22:00:00Z\n"
+            "updated_at: 2026-11-28T22:00:00Z\n"
+            "---\n"
+        )
+        with pytest.raises(ValidationError, match="unquoted null"):
+            parse_task(status_raw, expected_id="t-1")
+
+    quoted = make_task(
+        task_id="t-1",
+        title="null",
+        state="blocked",
+        status="~",
+        ask="NULL",
+        created_at="2026-11-28T22:00:00Z",
+        updated_at="2026-11-28T22:00:00Z",
+    )
+    assert parse_task(format_task(quoted), expected_id="t-1") == quoted
+
+
+@pytest.mark.parametrize(
+    "bad_line",
+    [
+        "title:\thello",
+        "title: \thello",
+        "title: hello\t",
+        'title: "hello"\t',
+        'title: "hello"\x0b',
+        "title: \u2028hello",
+        "title: hello\u2029",
+        "title: 'hello'\x0c",
+    ],
+)
+def test_rejects_control_and_unicode_breaks_around_scalars(bad_line: str) -> None:
+    raw = (
+        "---\n"
+        "id: t-1\n"
+        f"{bad_line}\n"
+        "state: todo\n"
+        "created_at: 2026-11-28T22:00:00Z\n"
+        "updated_at: 2026-11-28T22:00:00Z\n"
+        "---\n"
+    )
+    with pytest.raises(ValidationError):
+        parse_task(raw, expected_id="t-1")
+
+
+@pytest.mark.parametrize(
+    "proj_block",
+    [
+        "projects: []\x0b\n",
+        "projects: []\t\n",
+        "projects:\n\t- alpha\n",
+        "projects:\n  - alpha\t\n",
+        "projects:\n  -\talpha\n",
+    ],
+)
+def test_rejects_control_chars_in_projects_header(proj_block: str) -> None:
+    raw = (
+        "---\n"
+        "id: t-1\n"
+        "title: ok\n"
+        "state: todo\n"
+        f"{proj_block}"
+        "created_at: 2026-11-28T22:00:00Z\n"
+        "updated_at: 2026-11-28T22:00:00Z\n"
+        "---\n"
+    )
+    with pytest.raises(ValidationError):
+        parse_task(raw, expected_id="t-1")
+
+
+def test_rejects_huge_task_id_as_validation_error() -> None:
+    huge_id = "t-" + "9" * 5000
+    raw = (
+        "---\n"
+        f"id: {huge_id}\n"
+        "title: Huge\n"
+        "state: todo\n"
+        "created_at: 2026-11-28T22:00:00Z\n"
+        "updated_at: 2026-11-28T22:00:00Z\n"
+        "---\n"
+    )
+    with pytest.raises(ValidationError, match="invalid task id"):
+        parse_task(raw, expected_id="t-1")

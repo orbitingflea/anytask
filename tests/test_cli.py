@@ -192,3 +192,54 @@ def test_cli_watch_exits_zero_on_keyboard_interrupt(
     lines = capsys.readouterr().out.strip().splitlines()
     assert len(lines) == 1
     assert json.loads(lines[0])["task_id"] == "t-1"
+
+
+def test_cli_non_watch_propagates_keyboard_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _InterruptStdin:
+        def read(self) -> str:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr("sys.stdin", _InterruptStdin())
+    with pytest.raises(KeyboardInterrupt):
+        main(["create", "--root", str(tmp_path), "--title", "Abort", "--body", "-"])
+
+
+def test_cli_invalid_utf8_stdin_returns_one(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _BadUtf8Stdin:
+        def read(self) -> str:
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+    monkeypatch.setattr("sys.stdin", _BadUtf8Stdin())
+    rc = main(["create", "--root", str(tmp_path), "--title", "Bad", "--body", "-"])
+    assert rc == 1
+    assert "not valid UTF-8" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("env_val", ["\t", "\n", "alpha\t", "alpha,\x0b,beta"])
+def test_cli_env_project_rejects_control_chars(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    env_val: str,
+) -> None:
+    monkeypatch.setenv("ANYTASK_PROJECT", env_val)
+    rc = main(["create", "--root", str(tmp_path), "--title", "Env bad"])
+    assert rc == 1
+    assert "control characters" in capsys.readouterr().err
+
+
+def test_cli_watch_rejects_huge_interval_before_scanning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "t-1.md").write_text("corrupt", encoding="utf-8")
+    rc = main(["watch", "--root", str(tmp_path), "--interval", "1e20"])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "interval" in err
+    assert "t-1.md" not in err

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import errno
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -10,6 +13,7 @@ from anytask import (
     TaskNotFoundError,
     TaskStore,
     ValidationError,
+    _store,
     should_notify,
 )
 
@@ -212,3 +216,113 @@ def test_rejects_file_as_root(tmp_path: Path) -> None:
         store.list()
     with pytest.raises(ValidationError, match="not a directory"):
         store.create(title="Fail")
+
+
+def test_create_accepts_single_pass_projects_iterable(tmp_path: Path) -> None:
+    store = TaskStore(tmp_path)
+    gen: Any = (name for name in ("alpha", "beta", "alpha"))
+    task = store.create(title="Generator projects", projects=gen)
+    assert task.projects == ("alpha", "beta")
+    assert store.get(task.id).projects == ("alpha", "beta")
+
+
+def test_dangling_symlink_root_raises_validation_error(tmp_path: Path) -> None:
+    dangling = tmp_path / "dangling"
+    dangling.symlink_to(tmp_path / "nowhere")
+    store = TaskStore(dangling)
+    with pytest.raises(ValidationError, match="dangling symlink"):
+        store.list()
+    with pytest.raises(ValidationError, match="dangling symlink"):
+        store.get("t-1")
+    with pytest.raises(ValidationError, match="dangling symlink"):
+        store.create(title="Fail")
+    with pytest.raises(ValidationError, match="dangling symlink"):
+        store.update("t-1", title="Fail")
+    with pytest.raises(ValidationError, match="dangling symlink"):
+        store.delete("t-1")
+
+
+def test_rejects_fifo_and_socket_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(tmp_path / "t-1.md")
+        store = TaskStore(tmp_path)
+        with pytest.raises(ValidationError, match="regular file"):
+            store.get("t-1")
+        with pytest.raises(ValidationError, match="regular file"):
+            store.list()
+
+    real_store = TaskStore(tmp_path)
+    t2 = real_store.create(title="Regular")
+    real_open = os.open
+
+    def _enxio_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if str(path).endswith(f"{t2.id}.md"):
+            raise OSError(errno.ENXIO, "no such device or address")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", _enxio_open)
+    with pytest.raises(ValidationError, match="regular file"):
+        real_store.get(t2.id)
+
+
+def test_fallback_without_dir_fd_rejects_internal_and_dangling_symlinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_store, "_SUPPORTS_DIR_FD", False)
+    store = TaskStore(tmp_path)
+    store.create(title="Real task")
+    (tmp_path / "t-2.md").symlink_to(tmp_path / "t-1.md")
+    (tmp_path / "t-3.md").symlink_to(tmp_path / "does-not-exist.md")
+
+    with pytest.raises(ValidationError, match="symlink"):
+        store.get("t-2")
+    with pytest.raises(ValidationError, match="symlink"):
+        store.get("t-3")
+    assert store.get("t-1").title == "Real task"
+
+
+def test_write_temp_unlinks_when_os_close_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_close = os.close
+    with _store.open_root_dir(tmp_path, create=False) as pinned:
+        assert pinned is not None
+
+        def _failing_close(fd: int) -> None:
+            real_close(fd)
+            raise OSError(errno.EIO, "close failed")
+
+        monkeypatch.setattr(os, "close", _failing_close)
+        with pytest.raises(OSError, match="close failed"):
+            pinned.write_temp(b"payload")
+        monkeypatch.setattr(os, "close", real_close)
+
+    leftovers = [
+        p.name for p in tmp_path.iterdir() if p.name.startswith(".anytask-tmp-")
+    ]
+    assert leftovers == []
+
+
+def test_list_handles_concurrent_root_removal_on_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_store, "_SUPPORTS_DIR_FD", False)
+    store = TaskStore(tmp_path)
+
+    def _vanished(_path: Any) -> list[str]:
+        raise FileNotFoundError
+
+    monkeypatch.setattr(os, "listdir", _vanished)
+    assert store.list() == []
+
+
+def test_lone_surrogate_create_does_not_create_root(tmp_path: Path) -> None:
+    root = tmp_path / "absent"
+    store = TaskStore(root)
+    with pytest.raises(ValidationError, match="surrogate"):
+        store.create(title="a\ud800b")
+    with pytest.raises(ValidationError, match="surrogate"):
+        store.create(title="ok", body="a\ud800b")
+    assert not root.exists()

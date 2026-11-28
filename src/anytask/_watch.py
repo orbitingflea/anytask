@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import math
-import os
 import threading
 from collections.abc import Callable
 from pathlib import Path
 
 from anytask._format import parse_task
-from anytask._store import _is_task_filename, _read_regular_text
+from anytask._store import open_root_dir
 from anytask._types import (
     AnytaskError,
     Task,
@@ -19,6 +18,20 @@ from anytask._types import (
 
 ErrorCallback = Callable[[Path, Exception], None]
 EventCallback = Callable[[TaskEvent], None]
+
+
+def validate_interval(interval: float) -> float:
+    if (
+        isinstance(interval, bool)
+        or not isinstance(interval, (int, float))
+        or not math.isfinite(interval)
+        or interval <= 0
+        or interval > threading.TIMEOUT_MAX
+    ):
+        raise ValidationError(
+            f"interval must be finite, > 0, and <= {threading.TIMEOUT_MAX}: {interval!r}"
+        )
+    return float(interval)
 
 
 class TaskWatcher:
@@ -40,33 +53,36 @@ class TaskWatcher:
         return self._root
 
     def _scan(self) -> tuple[dict[str, tuple[str, Task]], set[str]]:
-        if not self._root.exists():
-            return {}, set()
-        if not self._root.is_dir():
-            raise ValidationError(f"task root is not a directory: {self._root}")
-        boundary = Path(os.path.realpath(self._root))
         current: dict[str, tuple[str, Task]] = {}
         failed: set[str] = set()
-
-        with os.scandir(self._root) as entries:
-            names = [entry.name for entry in entries if _is_task_filename(entry.name)]
-
-        for name in names:
-            task_id = name[:-3]
-            path = self._root / name
+        with open_root_dir(self._root, create=False) as pinned:
+            if pinned is None:
+                return {}, set()
             try:
-                raw = _read_regular_text(path, boundary)
-                previous = self._snapshot.get(task_id)
-                if previous is not None and previous[0] == raw:
-                    current[task_id] = previous
-                else:
-                    current[task_id] = (raw, parse_task(raw, expected_id=task_id))
+                names = pinned.list_task_names()
             except FileNotFoundError:
-                continue
-            except (AnytaskError, OSError) as exc:
-                failed.add(task_id)
-                if self._on_error is not None:
-                    self._on_error(path, exc)
+                return {}, set()
+            except NotADirectoryError as exc:
+                raise ValidationError(
+                    f"task root is not a directory: {self._root}"
+                ) from exc
+
+            for name in names:
+                task_id = name[:-3]
+                path = self._root / name
+                try:
+                    raw = pinned.read_regular_text(name)
+                    previous = self._snapshot.get(task_id)
+                    if previous is not None and previous[0] == raw:
+                        current[task_id] = previous
+                    else:
+                        current[task_id] = (raw, parse_task(raw, expected_id=task_id))
+                except FileNotFoundError:
+                    continue
+                except (AnytaskError, OSError) as exc:
+                    failed.add(task_id)
+                    if self._on_error is not None:
+                        self._on_error(path, exc)
         return current, failed
 
     def poll(self) -> list[TaskEvent]:
@@ -119,13 +135,12 @@ class TaskWatcher:
         interval: float = 0.5,
         stop_event: threading.Event | None = None,
     ) -> None:
-        if not math.isfinite(interval) or interval <= 0:
-            raise ValidationError(f"interval must be positive and finite: {interval!r}")
+        checked = validate_interval(interval)
         stopper = stop_event if stop_event is not None else threading.Event()
         while not stopper.is_set():
             for event in self.poll():
                 callback(event)
-            if stopper.wait(interval):
+            if stopper.wait(checked):
                 return
 
 
@@ -138,5 +153,6 @@ def watch_tasks(
     stop_event: threading.Event | None = None,
     on_error: ErrorCallback | None = None,
 ) -> None:
+    checked = validate_interval(interval)
     watcher = TaskWatcher(root, emit_initial=emit_initial, on_error=on_error)
-    watcher.watch(callback, interval=interval, stop_event=stop_event)
+    watcher.watch(callback, interval=checked, stop_event=stop_event)
