@@ -1,0 +1,214 @@
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any, Literal, cast
+
+TaskState = Literal["todo", "in_progress", "blocked", "done"]
+STATES: tuple[TaskState, ...] = ("todo", "in_progress", "blocked", "done")
+_STATE_SET: frozenset[str] = frozenset(STATES)
+
+ENV_ROOT = "ANYTASK_ROOT"
+ENV_PROJECT = "ANYTASK_PROJECT"
+
+TASK_ID_RE: re.Pattern[str] = re.compile(r"^t-([1-9][0-9]*)$")
+_TIMESTAMP_RE: re.Pattern[str] = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$"
+)
+_EXTRA_LINE_BREAKS: frozenset[str] = frozenset("\x85\u2028\u2029")
+_UTC_EPOCH: datetime = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+class AnytaskError(Exception):
+    """Base error for anytask operations."""
+
+
+class ValidationError(AnytaskError):
+    """Raised when task data or arguments violate contract invariants."""
+
+
+class TaskNotFoundError(AnytaskError):
+    """Raised when a requested task ID does not exist."""
+
+
+@dataclass(frozen=True, slots=True)
+class Task:
+    id: str
+    title: str
+    state: TaskState
+    created_at: str
+    updated_at: str
+    body: str = ""
+    projects: tuple[str, ...] = ()
+    thread_key: str | None = None
+    status: str | None = None
+    ask: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "title": self.title,
+            "state": self.state,
+            "projects": list(self.projects),
+            "thread_key": self.thread_key,
+            "status": self.status,
+            "ask": self.ask,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "body": self.body,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class TaskEvent:
+    task_id: str
+    old: Task | None
+    new: Task | None
+    notify: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "task_id": self.task_id,
+            "old": None if self.old is None else self.old.to_dict(),
+            "new": None if self.new is None else self.new.to_dict(),
+            "notify": self.notify,
+        }
+
+
+def should_notify(old: Task | None, new: Task | None) -> bool:
+    if new is None or new.state != "blocked":
+        return False
+    return old is None or old.state != "blocked" or old.ask != new.ask
+
+
+def task_number(task_id: str) -> int:
+    if not isinstance(task_id, str):
+        raise ValidationError(f"invalid task id: {task_id!r}")
+    match = TASK_ID_RE.fullmatch(task_id)
+    if match is None:
+        raise ValidationError(f"invalid task id: {task_id!r}")
+    return int(match.group(1))
+
+
+def validate_task_id(task_id: str) -> str:
+    task_number(task_id)
+    return task_id
+
+
+def validate_state(state: str) -> TaskState:
+    if not isinstance(state, str) or state not in _STATE_SET:
+        raise ValidationError(f"invalid state {state!r}; expected one of {STATES}")
+    return cast(TaskState, state)
+
+
+def validate_inline(value: str, field: str) -> str:
+    if not isinstance(value, str):
+        raise ValidationError(f"{field} must be a string")
+    if any(
+        ord(ch) < 0x20 or ord(ch) == 0x7F or ch in _EXTRA_LINE_BREAKS for ch in value
+    ):
+        raise ValidationError(
+            f"{field} must be a single line without control characters"
+        )
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValidationError(f"{field} must be non-empty")
+    return cleaned
+
+
+def validate_optional_inline(value: str | None, field: str) -> str | None:
+    if value is None:
+        return None
+    return validate_inline(value, field)
+
+
+def validate_projects(projects: Sequence[str] | None) -> tuple[str, ...]:
+    if projects is None:
+        return ()
+    if isinstance(projects, (str, bytes)):
+        raise ValidationError("projects must be a sequence of strings")
+    result: list[str] = []
+    seen: set[str] = set()
+    for raw in projects:
+        label = validate_inline(raw, "project")
+        if label not in seen:
+            seen.add(label)
+            result.append(label)
+    return tuple(result)
+
+
+def validate_body(body: str) -> str:
+    if not isinstance(body, str):
+        raise ValidationError("body must be a string")
+    if "\x00" in body:
+        raise ValidationError("body must not contain NUL bytes")
+    return body
+
+
+def parse_timestamp(value: str, field: str = "timestamp") -> datetime:
+    if not isinstance(value, str) or _TIMESTAMP_RE.fullmatch(value) is None:
+        raise ValidationError(f"invalid {field}: {value!r}")
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise ValidationError(f"invalid {field}: {value!r}") from exc
+
+
+def timestamp_sort_key(value: str, field: str = "timestamp") -> int:
+    dt = parse_timestamp(value, field)
+    delta = dt - _UTC_EPOCH
+    return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
+
+
+def now_utc() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def validate_ask_invariant(state: TaskState, ask: str | None) -> str | None:
+    checked = validate_optional_inline(ask, "ask")
+    if state == "blocked":
+        if checked is None:
+            raise ValidationError("state 'blocked' requires a non-empty ask")
+        return checked
+    if checked is not None:
+        raise ValidationError(f"state {state!r} must not carry an ask")
+    return None
+
+
+def make_task(
+    *,
+    task_id: str,
+    title: str,
+    state: str,
+    created_at: str,
+    updated_at: str,
+    body: str = "",
+    projects: Sequence[str] | None = None,
+    thread_key: str | None = None,
+    status: str | None = None,
+    ask: str | None = None,
+) -> Task:
+    checked_id = validate_task_id(task_id)
+    checked_title = validate_inline(title, "title")
+    checked_state = validate_state(state)
+    parse_timestamp(created_at, "created_at")
+    parse_timestamp(updated_at, "updated_at")
+    checked_body = validate_body(body)
+    checked_projects = validate_projects(projects)
+    checked_thread = validate_optional_inline(thread_key, "thread_key")
+    checked_status = validate_optional_inline(status, "status")
+    checked_ask = validate_ask_invariant(checked_state, ask)
+    return Task(
+        id=checked_id,
+        title=checked_title,
+        state=checked_state,
+        created_at=created_at,
+        updated_at=updated_at,
+        body=checked_body,
+        projects=checked_projects,
+        thread_key=checked_thread,
+        status=checked_status,
+        ask=checked_ask,
+    )
