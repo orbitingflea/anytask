@@ -24,6 +24,7 @@ from anytask._types import (
     should_notify,
     task_number,
     timestamp_sort_key,
+    validate_field_lengths,
     validate_inline,
     validate_state,
     validate_task_id,
@@ -486,6 +487,12 @@ class TaskStore:
             status=status,
             ask=ask,
         )
+        validate_field_lengths(
+            title=template.title,
+            status=template.status,
+            ask=template.ask,
+            body=template.body,
+        )
         created: Task | None = None
         with open_root_dir(self._root, create=True) as pinned:
             assert pinned is not None
@@ -559,6 +566,12 @@ class TaskStore:
                 ),
                 status=old.status if isinstance(status, _UnsetType) else status,
                 ask=new_ask,
+            )
+            validate_field_lengths(
+                title=None if isinstance(title, _UnsetType) else updated.title,
+                status=None if isinstance(status, _UnsetType) else updated.status,
+                ask=None if isinstance(ask, _UnsetType) else updated.ask,
+                body=None if isinstance(body, _UnsetType) else updated.body,
             )
             tmp_name = pinned.write_temp(format_task(updated).encode("utf-8"))
             try:

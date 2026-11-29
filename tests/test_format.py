@@ -361,3 +361,23 @@ def test_rejects_invalid_projects_container_types(bad_projects: object) -> None:
             created_at="2026-11-28T22:00:00Z",
             updated_at="2026-11-28T22:00:00Z",
         )
+
+
+def test_parse_accepts_legacy_oversized_fields() -> None:
+    raw = (
+        "---\n"
+        "id: t-1\n"
+        f"title: {'t' * 220}\n"
+        "state: blocked\n"
+        f"status: {'s' * 220}\n"
+        f"ask: {'a' * 220}\n"
+        "created_at: 2026-11-28T22:00:00Z\n"
+        "updated_at: 2026-11-28T22:00:00Z\n"
+        "---\n"
+        f"{'b' * 7_000}"
+    )
+    parsed = parse_task(raw, expected_id="t-1")
+    assert len(parsed.title) == 220
+    assert parsed.status is not None and len(parsed.status) == 220
+    assert parsed.ask is not None and len(parsed.ask) == 220
+    assert len(parsed.body) == 7_000

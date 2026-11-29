@@ -260,3 +260,53 @@ def test_cli_watch_rejects_huge_interval_before_scanning(
     err = capsys.readouterr().err
     assert "interval" in err
     assert "t-1.md" not in err
+
+
+def test_cli_rejects_oversized_fields_without_modifying_store(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    missing_root = tmp_path / "missing"
+    rc = main(["create", "--root", str(missing_root), "--title", "t" * 181])
+    assert rc == 1
+    assert "title exceeds maximum length of 150 characters (got 181)" in (
+        capsys.readouterr().err
+    )
+    assert not missing_root.exists()
+
+    assert main(["create", "--root", str(tmp_path), "--title", "t" * 180]) == 0
+    assert capsys.readouterr().out.strip() == "t-1"
+    before = (tmp_path / "t-1.md").read_text(encoding="utf-8")
+
+    rc = main(["update", "t-1", "--root", str(tmp_path), "--status", "s" * 181])
+    assert rc == 1
+    assert "status exceeds maximum length of 150 characters (got 181)" in (
+        capsys.readouterr().err
+    )
+
+    rc = main(
+        [
+            "update",
+            "t-1",
+            "--root",
+            str(tmp_path),
+            "--state",
+            "blocked",
+            "--ask",
+            "a" * 181,
+        ]
+    )
+    assert rc == 1
+    assert "ask exceeds maximum length of 150 characters (got 181)" in (
+        capsys.readouterr().err
+    )
+
+    monkeypatch.setattr("sys.stdin", io.StringIO("b" * 6_001))
+    rc = main(["update", "t-1", "--root", str(tmp_path), "--body", "-"])
+    assert rc == 1
+    assert "body exceeds maximum length of 5000 characters (got 6001)" in (
+        capsys.readouterr().err
+    )
+
+    assert (tmp_path / "t-1.md").read_text(encoding="utf-8") == before
