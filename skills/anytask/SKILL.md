@@ -32,7 +32,7 @@ A task stores the current snapshot of the work status, and in particular should 
 
 Note that the character limits are a loose cap, not a target length. Usually you should stay far below the character limit.
 
-Keep each task up-to-date throughout the work. Before starting work on a task (whether new, `todo`, or `blocked`), create it or update it so that `state` is `in_progress` and `status` is up-to-date. Update `title`, `state`, `status`, and `body` whenever the goal, progress, or state changes (including when the task becomes `blocked` or `done`). If your standard workflow involves following a playbook or checklist for a task, put the full playbook or checklist in `body` and update `status` after each step.
+Keep each task up-to-date throughout the work. Before starting work on a task (whether new, `todo`, or `blocked`), create it or update it so that `state` is `in_progress` and `status` is up-to-date. Update the task's fields whenever the goal, progress, or state changes (for example, set `ask` when `blocked`, and clear `status` when `done`). If your standard workflow involves following a playbook or checklist for a task, put the playbook or checklist in `body` (shortened if needed to stay under the limit) and update `status` after each step.
 
 ## Talking to the User
 
