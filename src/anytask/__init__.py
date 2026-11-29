@@ -4,6 +4,10 @@ from anytask._store import TaskStore, default_root
 from anytask._types import (
     ENV_PROJECT,
     ENV_ROOT,
+    MAX_ASK_CHARS,
+    MAX_BODY_CHARS,
+    MAX_STATUS_CHARS,
+    MAX_TITLE_CHARS,
     STATES,
     AnytaskError,
     Task,
@@ -18,6 +22,10 @@ from anytask._watch import TaskWatcher, watch_tasks
 __all__ = [
     "ENV_PROJECT",
     "ENV_ROOT",
+    "MAX_ASK_CHARS",
+    "MAX_BODY_CHARS",
+    "MAX_STATUS_CHARS",
+    "MAX_TITLE_CHARS",
     "STATES",
     "AnytaskError",
     "Task",

@@ -13,6 +13,17 @@ _STATE_SET: frozenset[str] = frozenset(STATES)
 ENV_ROOT = "ANYTASK_ROOT"
 ENV_PROJECT = "ANYTASK_PROJECT"
 
+# Reported limits shown in errors; enforcement allows 20% headroom for rounding.
+MAX_TITLE_CHARS = 150
+MAX_STATUS_CHARS = 150
+MAX_ASK_CHARS = 150
+MAX_BODY_CHARS = 5_000
+
+_HARD_TITLE_CHARS = 180
+_HARD_STATUS_CHARS = 180
+_HARD_ASK_CHARS = 180
+_HARD_BODY_CHARS = 6_000
+
 TASK_ID_RE: re.Pattern[str] = re.compile(r"^t-([1-9][0-9]*)$")
 _TIMESTAMP_RE: re.Pattern[str] = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$"
@@ -117,6 +128,53 @@ def validate_state(state: str) -> TaskState:
     if not isinstance(state, str) or state not in _STATE_SET:
         raise ValidationError(f"invalid state {state!r}; expected one of {STATES}")
     return cast(TaskState, state)
+
+
+def _check_max_length(
+    value: str, field: str, *, reported_limit: int, hard_limit: int
+) -> None:
+    if len(value) > hard_limit:
+        raise ValidationError(
+            f"{field} exceeds maximum length of {reported_limit} characters "
+            f"(got {len(value)})"
+        )
+
+
+def validate_field_lengths(
+    *,
+    title: str | None = None,
+    status: str | None = None,
+    ask: str | None = None,
+    body: str | None = None,
+) -> None:
+    if title is not None:
+        _check_max_length(
+            title,
+            "title",
+            reported_limit=MAX_TITLE_CHARS,
+            hard_limit=_HARD_TITLE_CHARS,
+        )
+    if status is not None:
+        _check_max_length(
+            status,
+            "status",
+            reported_limit=MAX_STATUS_CHARS,
+            hard_limit=_HARD_STATUS_CHARS,
+        )
+    if ask is not None:
+        _check_max_length(
+            ask,
+            "ask",
+            reported_limit=MAX_ASK_CHARS,
+            hard_limit=_HARD_ASK_CHARS,
+        )
+    if body is not None:
+        _check_max_length(
+            body,
+            "body",
+            reported_limit=MAX_BODY_CHARS,
+            hard_limit=_HARD_BODY_CHARS,
+        )
 
 
 def validate_inline(value: str, field: str) -> str:

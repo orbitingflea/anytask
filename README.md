@@ -16,13 +16,13 @@ Minimal, zero-dependency flat-store Markdown task tracker and CLI for AI coding 
 | Field | Required | Managed by | Description |
 | --- | --- | --- | --- |
 | `id` | Yes | Tool | Immutable sequential ID (`t-1`, `t-2`, ...), matching filename stem. |
-| `title` | Yes | Caller | Single-line task goal. |
+| `title` | Yes | Caller | Single-line task goal (150-char limit; `create`/`update` error above 180, reporting 150, for 20% rounding tolerance). |
 | `state` | Yes | Caller | `todo`, `in_progress`, `blocked`, or `done`. |
-| `body` | No | Caller | Free-text Markdown overwritten in place (status details, links, checklist). |
+| `body` | No | Caller | Free-text Markdown overwritten in place (status details, links, checklist; 5,000-char limit, `create`/`update` error above 6,000, reporting 5,000, for 20% rounding tolerance). |
 | `projects` | No | Caller | Zero, one, or many single-line display/filter labels (deduplicated). |
 | `thread_key` | No | Caller | Loose, mutable single-line link to a thread or channel. |
-| `status` | No | Caller | Single-line live progress text overwritten in place. |
-| `ask` | When `blocked` | Caller / Tool | Single-line human prompt; auto-cleared when leaving `blocked`. |
+| `status` | No | Caller | Single-line live progress text overwritten in place (150-char limit; `create`/`update` error above 180, reporting 150, for 20% rounding tolerance). |
+| `ask` | When `blocked` | Caller / Tool | Single-line human prompt; auto-cleared when leaving `blocked` (150-char limit; `create`/`update` error above 180, reporting 150, for 20% rounding tolerance). |
 | `created_at` | Yes | Tool | UTC timestamp (`YYYY-MM-DDTHH:MM:SS.ffffffZ`). |
 | `updated_at` | Yes | Tool | UTC timestamp bumped on every `create` and `update`. |
 

@@ -9,9 +9,14 @@ from typing import Any
 import pytest
 
 from anytask import (
+    MAX_ASK_CHARS,
+    MAX_BODY_CHARS,
+    MAX_STATUS_CHARS,
+    MAX_TITLE_CHARS,
     TaskEvent,
     TaskNotFoundError,
     TaskStore,
+    TaskWatcher,
     ValidationError,
     _store,
     should_notify,
@@ -439,3 +444,134 @@ def test_symlink_loop_root_and_ancestor_raise_validation_error(tmp_path: Path) -
             store.create(title="Loop")
         with pytest.raises(ValidationError, match="symlink loop"):
             store.list()
+
+
+def test_field_length_limits_accept_exact_tolerance_and_leave_labels_uncapped(
+    tmp_path: Path,
+) -> None:
+    assert (MAX_TITLE_CHARS, MAX_STATUS_CHARS, MAX_ASK_CHARS, MAX_BODY_CHARS) == (
+        150,
+        150,
+        150,
+        5_000,
+    )
+    store = TaskStore(tmp_path)
+    task = store.create(
+        title="  " + ("中" * 180) + "  ",
+        state="blocked",
+        status="s" * 180,
+        ask="a" * 180,
+        body="文" * 6_000,
+        projects=["p" * 230],
+        thread_key="k" * 230,
+    )
+    assert len(task.title) == 180
+    assert store.get(task.id) == task
+
+
+@pytest.mark.parametrize(
+    ("field", "reported_limit", "hard_limit"),
+    [
+        ("title", MAX_TITLE_CHARS, 180),
+        ("status", MAX_STATUS_CHARS, 180),
+        ("ask", MAX_ASK_CHARS, 180),
+        ("body", MAX_BODY_CHARS, 6_000),
+    ],
+)
+def test_field_length_limits_reject_writes_reporting_base_limit(
+    tmp_path: Path, field: str, reported_limit: int, hard_limit: int
+) -> None:
+    events: list[TaskEvent] = []
+    missing_root = tmp_path / "missing"
+    oversized = "x" * (hard_limit + 1)
+    pattern = (
+        rf"{field} exceeds maximum length of {reported_limit} characters "
+        rf"\(got {hard_limit + 1}\)"
+    )
+
+    missing_store = TaskStore(missing_root, on_event=events.append)
+    create_kwargs: dict[str, Any] = {
+        "title": "ok",
+        "state": "blocked" if field == "ask" else "in_progress",
+        field: oversized,
+    }
+    with pytest.raises(ValidationError, match=pattern) as exc_info:
+        missing_store.create(**create_kwargs)
+    assert str(hard_limit) not in str(exc_info.value)
+    assert not missing_root.exists()
+    assert events == []
+
+    store = TaskStore(tmp_path / "store", on_event=events.append)
+    created = store.create(title="ok")
+    events.clear()
+    before = (tmp_path / "store" / "t-1.md").read_text(encoding="utf-8")
+
+    update_kwargs: dict[str, Any] = {field: oversized}
+    if field == "ask":
+        update_kwargs["state"] = "blocked"
+    with pytest.raises(ValidationError, match=pattern) as exc_info:
+        store.update(created.id, **update_kwargs)
+    assert str(hard_limit) not in str(exc_info.value)
+    assert (tmp_path / "store" / "t-1.md").read_text(encoding="utf-8") == before
+    assert events == []
+    assert [
+        p.name
+        for p in (tmp_path / "store").iterdir()
+        if p.name.startswith(".anytask-tmp-")
+    ] == []
+
+
+def test_non_blocked_oversized_ask_reports_state_invariant(tmp_path: Path) -> None:
+    store = TaskStore(tmp_path)
+    with pytest.raises(ValidationError, match="must not carry an ask"):
+        store.create(title="ok", state="todo", ask="x" * 181)
+    task = store.create(title="ok")
+    with pytest.raises(ValidationError, match="must not carry an ask"):
+        store.update(task.id, state="in_progress", ask="x" * 181)
+
+
+def test_legacy_oversized_task_remains_readable_updatable_and_deletable(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "t-1.md").write_text(
+        "---\n"
+        "id: t-1\n"
+        f"title: {'t' * 220}\n"
+        "state: blocked\n"
+        f"status: {'s' * 220}\n"
+        f"ask: {'a' * 220}\n"
+        "created_at: 2026-11-28T22:00:00Z\n"
+        "updated_at: 2026-11-28T22:00:00Z\n"
+        "---\n"
+        f"{'b' * 7_000}",
+        encoding="utf-8",
+    )
+    errors: list[tuple[Path, Exception]] = []
+    watcher = TaskWatcher(tmp_path, on_error=lambda p, e: errors.append((p, e)))
+    assert watcher.poll() == []
+    assert errors == []
+
+    store = TaskStore(tmp_path)
+    assert [t.id for t in store.list()] == ["t-1"]
+    assert len(store.get("t-1").body) == 7_000
+
+    # Updating an unrelated field leaves untouched legacy fields intact.
+    still_blocked = store.update("t-1", status="short status")
+    assert still_blocked.status == "short status"
+    assert still_blocked.ask == "a" * 220
+    assert len(still_blocked.body) == 7_000
+
+    # Leaving blocked auto-clears a legacy oversized ask.
+    unblocked = store.update("t-1", state="in_progress")
+    assert unblocked.ask is None
+
+    # Writing a new oversized value still fails; trimming succeeds.
+    with pytest.raises(ValidationError, match="maximum length of 150 characters"):
+        store.update("t-1", title="n" * 181)
+    trimmed = store.update("t-1", title="short", body="trimmed", state="done")
+    assert trimmed.title == "short"
+    assert trimmed.body == "trimmed"
+
+    deleted = store.delete("t-1")
+    assert deleted.id == "t-1"
+    assert not (tmp_path / "t-1.md").exists()
