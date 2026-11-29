@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import builtins
 import errno
 import os
 import secrets
@@ -415,7 +416,7 @@ class TaskStore:
         state: str | None = None,
         project: str | None = None,
         thread_key: str | None = None,
-    ) -> list[Task]:
+    ) -> builtins.list[Task]:
         checked_state = None if state is None else validate_state(state)
         checked_project = (
             None if project is None else validate_inline(project, "project")
