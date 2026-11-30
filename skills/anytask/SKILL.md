@@ -11,8 +11,8 @@ description: Use when you need to check, create, update, or remove ongoing task 
 
 A task is a unit of work whose state is beyond a single agent response, which can be summarized in one short title. Typical examples:
 - Development work like a bug fix, a feature implementation, etc. A task is typically one or few closely related PRs.
-- Long discussion with the user to design something.
-- Teaching the user something that takes many turns.
+- Discussion with the user to design something.
+- Explaining something to the user that takes more than one turn.
 
 One session can handle many tasks, and one task can span multiple sessions.
 
@@ -22,6 +22,7 @@ A task stores the current snapshot of the work status, and in particular should 
 - `title`: a short name of the task (150 characters max).
 - `body`: a free-form Markdown text to describe the context for the task, including but not limited to the background, motivation, intent, goal, high-level approach, key knowledge for working on the task, current progress, and outcome (if available). Stay under 5000 characters.
 - `projects`: a (list of) project labels that are closely related to this task. Typically you have one project-label per task, though 0 or many are permitted.
+- `thread_key` (optional): ID of the task's leader thread. A task has at most one leader thread, which is responsible for making progress on the task and serves as its point of contact. When creating a task, set it to your session's `anychat` thread ID, or leave it empty if your session has none. When you take over a task from another thread, update `thread_key` to your session's `anychat` thread ID, or clear it if your session has none.
 - `state` is `todo`, `in_progress`, `blocked`, or `done`.
   - `todo` means the task has not started yet (likely because prerequisites are not met)
   - `in_progress` means the task is in progress normally
@@ -36,12 +37,12 @@ Keep each task up-to-date throughout the work. Before starting work on a task (w
 
 ## Talking to the User
 
-Unless stated otherwise, `anytask` is agents' internal tool: The user cannot see tasks, is unaware of this system, and receives no notification when a task changes status. Do not mention `anytask` or task IDs to the user, and still communicate directly in chat.
+Unless stated otherwise, `anytask` is agents' internal tool: The user cannot see tasks, is unaware of this system, and receives no notification when a task changes status. Do not mention `anytask` or task IDs to the user, and still communicate directly in chat. Keep the task information up-to-date for other agents to read.
 
 ## Commands
 
 ```bash
-anytask list  # displaying non-done tasks; also --all, --state, --project
+anytask list  # displaying non-done tasks; also --all, --state, --project, --thread
 anytask show <id>
 anytask create --title "..." --state in_progress --project <label> --status "..." --body -
 anytask update <id> --state blocked --ask "..."
@@ -49,4 +50,4 @@ anytask update <id> --state in_progress --status "..."
 anytask update <id> --state done --clear-status --body "..."
 ```
 
-`--body -` reads stdin. `update` replaces passed fields (`--body`, `--project`) instead of appending, and leaving `blocked` clears `ask` automatically. See `anytask --help` or `anytask <cmd> --help` for `delete`, `--clear-*`, and other flags.
+`--body -` reads stdin. Pass `--thread <id>` on `create` or `update` to set `thread_key`. `update` replaces passed fields (`--body`, `--project`, `--thread`) instead of appending, and leaving `blocked` clears `ask` automatically. See `anytask --help` or `anytask <cmd> --help` for `delete`, `--clear-*`, and other flags.
