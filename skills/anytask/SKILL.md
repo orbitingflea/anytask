@@ -1,6 +1,6 @@
 ---
 name: anytask
-description: Use when you need to check, create, update, or remove ongoing task information.
+description: Use before starting multi-turn work (coding, bug fixes, design discussions, or explanations) to create or take over a task, and whenever checking, updating, or removing tasks.
 ---
 
 # AnyTask
@@ -47,10 +47,10 @@ Treat the task board and chat as two independent channels with separate audience
 ```bash
 anytask list  # non-done tasks; also --all, --state, --project, --thread
 anytask show <id>
-anytask create --title "..." --overview "..." --state in_progress --project <label> --status "..." --body -
+anytask create --title "..." --overview "..." --state in_progress --project <label> --thread <thread-id> --status "..." --body -
 anytask update <id> --state blocked --ask "..."
-anytask update <id> --state in_progress --status "..."
+anytask update <id> --state in_progress --thread <thread-id> --status "..."
 anytask update <id> --state done --clear-status --body "..."
 ```
 
-`--body -` reads stdin. Pass `--thread <id>` on `create` or `update` to set `thread_key`. `update` replaces passed fields instead of appending, and leaving `blocked` clears `ask` automatically. See `anytask --help` or `anytask <cmd> --help` for `delete`, `render-skill`, `--clear-*`, and other flags.
+`--body -` reads stdin. Pass `--thread <thread-id>` with your session's `anychat` thread ID when creating or taking over a task; if your session has none, omit it on `create` and pass `--clear-thread` on takeover. `update` replaces passed fields instead of appending, and leaving `blocked` clears `ask` automatically. See `anytask --help` or `anytask <cmd> --help` for `delete`, `render-skill`, `--clear-*`, and other flags.
