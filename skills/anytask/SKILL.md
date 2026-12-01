@@ -5,49 +5,52 @@ description: Use when you need to check, create, update, or remove ongoing task 
 
 # AnyTask
 
-`anytask` is a task board shared by you and other agent sessions. Each task records the status of a piece of ongoing work.
+`anytask` is a shared task board. Each task stores the current snapshot of a piece of ongoing work.
 
 ## Scope of Task
 
-A task is a unit of work whose state is beyond a single agent response, which can be summarized in one short title. Typical examples:
-- Development work like a bug fix, a feature implementation, etc. A task is typically one or few closely related PRs.
-- Discussion with the user to design something.
-- Explaining something to the user that takes more than one turn.
+A task is a unit of work whose state extends beyond a single agent response and fits one short title. Typical examples:
+- Development work such as a bug fix or feature (typically one or a few closely related PRs).
+- A multi-turn design discussion with the user.
+- Teaching or explaining a topic across multiple turns.
 
 One session can handle many tasks, and one task can span multiple sessions.
 
 ## Structure of Task
 
-A task stores the current snapshot of the work status, and in particular should not be a history log. It has the following fields:
-- `title`: a short name of the task (150 characters max).
-- `body`: a free-form Markdown text to describe the context for the task, including but not limited to the background, motivation, intent, goal, high-level approach, key knowledge for working on the task, current progress, and outcome (if available). Stay under 5000 characters.
-- `projects`: a (list of) project labels that are closely related to this task. Typically you have one project-label per task, though 0 or many are permitted.
-- `thread_key` (optional): ID of the task's leader thread. A task has at most one leader thread, which is responsible for making progress on the task and serves as its point of contact. When creating a task, set it to your session's `anychat` thread ID, or leave it empty if your session has none. When you take over a task from another thread, update `thread_key` to your session's `anychat` thread ID, or clear it if your session has none.
-- `state` is `todo`, `in_progress`, `blocked`, or `done`.
-  - `todo` means the task has not started yet (likely because prerequisites are not met)
-  - `in_progress` means the task is in progress normally
-    - For tasks that are `in_progress`, set the `status` field: a one-line short summary of the current progress (150 characters max). More details of progress can be added to `body` if helpful.
-  - `blocked` particularly means the work is paused and is waiting on the user (not on background tasks, other agents, or CI).
-    - For tasks that are `blocked`, set the `ask` field: a one-line short summary of what you need the user to do to unblock this task (from a high level; 150 characters max).
-  - `done` means the task is already finished.
+A task holds the current snapshot, not a history log:
+- `title` (max 60 chars): Shortest natural label that lets someone who already knows the context tell this task apart from others (target <= 7 English words or <= 12 Chinese chars). Omit details, dates, paths, numbers, and codenames.
+- `overview` (max 400 chars, required on create): A 24-second qualitative summary (target ~60 English words or ~100 Chinese chars) giving a reader with zero background the problem, goal, and current direction. Omit unnecessary technical details, codenames, and raw data.
+- `body` (max 5000 chars): Free-form Markdown notes for agents working on the task (paths, links, approach, checklists, detailed progress, outcomes).
+- `projects`: Optional list of project labels (typically one).
+- `thread_key` (optional): ID of the task's single leader thread (owner of progress and point of contact). Set to your session's `anychat` thread ID on create (empty if none), and update or clear it on takeover.
+- `state` is `todo`, `in_progress`, `blocked`, or `done`:
+  - `todo`: Not started yet.
+  - `in_progress`: Active work. Set `status` (max 150 chars), a one-line progress summary.
+  - `blocked`: Paused and waiting on the user (never on background tasks, other agents, or CI). Set `ask` (max 150 chars), a one-line summary of what the user needs to do.
+  - `done`: Finished.
 
-Note that the character limits are a loose cap, not a target length. Usually you should stay far below the character limit.
+Character limits are caps, not targets. When `title` or `overview` runs long, raise the abstraction level and move lower-level details to `body` (or split the task) instead of compressing wording.
 
-Keep each task up-to-date throughout the work. Before starting work on a task (whether new, `todo`, or `blocked`), create it or update it so that `state` is `in_progress` and `status` is up-to-date. Update the task's fields whenever the goal, progress, or state changes (for example, set `ask` when `blocked`, and clear `status` when `done`). If your standard workflow involves following a playbook or checklist for a task, put the playbook or checklist in `body` (shortened if needed to stay under the limit) and update `status` after each step.
+<!-- anytask:local-start -->
+Match the user's language for `title`, `overview`, `status`, and `ask`.
+<!-- anytask:local-end -->
 
-## Talking to the User
+Keep tasks up to date before starting work and whenever the goal, progress, or state changes (set `ask` when `blocked`, clear `status` when `done`). If you follow a playbook or checklist, keep it in `body` and update `status` after each step.
 
-Unless stated otherwise, `anytask` is agents' internal tool: The user cannot see tasks, is unaware of this system, and receives no notification when a task changes status. Do not mention `anytask` or task IDs to the user, and still communicate directly in chat. Keep the task information up-to-date for other agents to read.
+## Board and Chat
+
+Treat the task board and chat as two independent channels with separate audiences, so each must stand on its own. Write cards so a reader on the board understands them without chat history. In chat, never assume the user sees the board, never skip telling them something because it is on a card, and never mention `anytask`, task IDs, or tell the user to check a card.
 
 ## Commands
 
 ```bash
-anytask list  # displaying non-done tasks; also --all, --state, --project, --thread
+anytask list  # non-done tasks; also --all, --state, --project, --thread
 anytask show <id>
-anytask create --title "..." --state in_progress --project <label> --status "..." --body -
+anytask create --title "..." --overview "..." --state in_progress --project <label> --status "..." --body -
 anytask update <id> --state blocked --ask "..."
 anytask update <id> --state in_progress --status "..."
 anytask update <id> --state done --clear-status --body "..."
 ```
 
-`--body -` reads stdin. Pass `--thread <id>` on `create` or `update` to set `thread_key`. `update` replaces passed fields (`--body`, `--project`, `--thread`) instead of appending, and leaving `blocked` clears `ask` automatically. See `anytask --help` or `anytask <cmd> --help` for `delete`, `--clear-*`, and other flags.
+`--body -` reads stdin. Pass `--thread <id>` on `create` or `update` to set `thread_key`. `update` replaces passed fields instead of appending, and leaving `blocked` clears `ask` automatically. See `anytask --help` or `anytask <cmd> --help` for `delete`, `render-skill`, `--clear-*`, and other flags.
