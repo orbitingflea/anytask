@@ -9,6 +9,7 @@ _ALLOWED_KEYS: frozenset[str] = frozenset(
     {
         "id",
         "title",
+        "overview",
         "state",
         "projects",
         "thread_key",
@@ -73,8 +74,10 @@ def format_task(task: Task) -> str:
         "---",
         f"id: {_dump_scalar(task.id)}",
         f"title: {_dump_scalar(task.title)}",
-        f"state: {_dump_scalar(task.state)}",
     ]
+    if task.overview is not None:
+        lines.append(f"overview: {_dump_scalar(task.overview)}")
+    lines.append(f"state: {_dump_scalar(task.state)}")
     if task.projects:
         lines.append("projects:")
         for project in task.projects:
@@ -182,6 +185,7 @@ def parse_task(text: str, *, expected_id: str | None = None) -> Task:
         created_at=scalars["created_at"],
         updated_at=scalars["updated_at"],
         body=body,
+        overview=scalars.get("overview"),
         projects=projects,
         thread_key=scalars.get("thread_key"),
         status=scalars.get("status"),

@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from anytask._skill import run_render_skill
 from anytask._store import TaskStore, default_root
 from anytask._types import (
     ENV_PROJECT,
@@ -53,8 +54,10 @@ def _format_show(task: Task) -> str:
     lines = [
         f"id: {task.id}",
         f"title: {task.title}",
-        f"state: {task.state}",
     ]
+    if task.overview is not None:
+        lines.append(f"overview: {task.overview}")
+    lines.append(f"state: {task.state}")
     if task.projects:
         lines.append(f"projects: {', '.join(task.projects)}")
     if task.thread_key is not None:
@@ -104,6 +107,11 @@ def _build_parser() -> argparse.ArgumentParser:
     create_p = sub.add_parser("create", help="Create a new task.")
     _add_root_arg(create_p, suppress=True)
     create_p.add_argument("--title", required=True, help="One-line task goal.")
+    create_p.add_argument(
+        "--overview",
+        required=True,
+        help="Short qualitative summary for readers with no context.",
+    )
     create_p.add_argument("--state", choices=STATES, default="todo")
     create_p.add_argument("--ask", help="One-line ask (required when blocked).")
     create_p.add_argument("--status", help="One-line live status.")
@@ -127,6 +135,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_root_arg(update_p, suppress=True)
     update_p.add_argument("id", help="Task ID (e.g. t-1).")
     update_p.add_argument("--title", help="Replacement one-line goal.")
+    update_p.add_argument("--overview", help="Replacement qualitative summary.")
     update_p.add_argument("--state", choices=STATES, help="New state.")
     update_p.add_argument(
         "--ask", help="One-line ask (required when entering blocked)."
@@ -174,6 +183,17 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Emit existing tasks on startup.",
     )
+
+    skill_p = sub.add_parser(
+        "render-skill", help="Fill the local-conventions block of SKILL.md."
+    )
+    local_group = skill_p.add_mutually_exclusive_group(required=True)
+    local_group.add_argument("--local", help="Local conventions text.")
+    local_group.add_argument(
+        "--local-file", help="File with local conventions, or '-' for stdin."
+    )
+    skill_p.add_argument("--template", help="Template path (default: repo SKILL.md).")
+    skill_p.add_argument("--output", help="Write here atomically instead of stdout.")
     return parser
 
 
@@ -193,6 +213,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.cmd == "render-skill":
+            run_render_skill(
+                local=args.local,
+                local_file=args.local_file,
+                template=args.template,
+                output=args.output,
+            )
+            return 0
+
         root = _resolve_root(getattr(args, "root", None))
         events: list[TaskEvent] = []
         store = TaskStore(root, on_event=events.append)
@@ -228,6 +257,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 projects = _env_projects()
             task = store.create(
                 title=args.title,
+                overview=args.overview,
                 state=args.state,
                 body=_read_body_arg(args.body),
                 projects=projects,
@@ -245,6 +275,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             kwargs: dict[str, Any] = {}
             if args.title is not None:
                 kwargs["title"] = args.title
+            if args.overview is not None:
+                kwargs["overview"] = args.overview
             if args.state is not None:
                 kwargs["state"] = args.state
             if args.ask is not None:

@@ -381,3 +381,44 @@ def test_parse_accepts_legacy_oversized_fields() -> None:
     assert parsed.status is not None and len(parsed.status) == 220
     assert parsed.ask is not None and len(parsed.ask) == 220
     assert len(parsed.body) == 7_000
+
+
+def test_overview_written_after_title_and_round_trips() -> None:
+    task = make_task(
+        task_id="t-5",
+        title="Ship MVP",
+        overview='Make the first release usable: covers "core" flows only.',
+        state="todo",
+        created_at="2026-11-28T22:00:00Z",
+        updated_at="2026-11-28T22:00:00Z",
+    )
+    rendered = format_task(task)
+    lines = rendered.splitlines()
+    assert lines[2] == 'title: "Ship MVP"'
+    assert lines[3].startswith("overview: ")
+    assert parse_task(rendered, expected_id="t-5") == task
+    assert task.to_dict()["overview"] == task.overview
+
+
+def test_legacy_task_without_overview_parses() -> None:
+    raw = (
+        "---\n"
+        "id: t-6\n"
+        "title: Legacy\n"
+        "state: todo\n"
+        "created_at: 2026-11-28T22:00:00Z\n"
+        "updated_at: 2026-11-28T22:00:00Z\n"
+        "---\n"
+    )
+    parsed = parse_task(raw, expected_id="t-6")
+    assert parsed.overview is None
+    assert "overview:" not in format_task(parsed)
+
+
+def test_parse_rejects_blank_or_multiline_overview() -> None:
+    base = "---\nid: t-7\ntitle: T\n{}\nstate: todo\n"
+    base += "created_at: 2026-11-28T22:00:00Z\nupdated_at: 2026-11-28T22:00:00Z\n---\n"
+    with pytest.raises(ValidationError):
+        parse_task(base.format('overview: "  "'), expected_id="t-7")
+    with pytest.raises(ValidationError):
+        parse_task(base.format('overview: "a\\nb"'), expected_id="t-7")

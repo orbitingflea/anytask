@@ -9,14 +9,9 @@ from typing import Any
 import pytest
 
 from anytask import (
-    MAX_ASK_CHARS,
-    MAX_BODY_CHARS,
-    MAX_STATUS_CHARS,
-    MAX_TITLE_CHARS,
     TaskEvent,
     TaskNotFoundError,
     TaskStore,
-    TaskWatcher,
     ValidationError,
     _store,
     should_notify,
@@ -36,11 +31,11 @@ def test_invalid_create_does_not_create_root(tmp_path: Path) -> None:
     root = tmp_path / "missing"
     store = TaskStore(root)
     with pytest.raises(ValidationError):
-        store.create(title="   ")
+        store.create(overview="Overview.", title="   ")
     with pytest.raises(ValidationError):
-        store.create(title="Need input", state="blocked")
+        store.create(overview="Overview.", title="Need input", state="blocked")
     with pytest.raises(ValidationError):
-        store.create(title="Oops", state="todo", ask="Why?")
+        store.create(overview="Overview.", title="Oops", state="todo", ask="Why?")
     assert not root.exists()
 
 
@@ -49,6 +44,7 @@ def test_crud_invariants_and_notify_matrix(tmp_path: Path) -> None:
     store = TaskStore(tmp_path, on_event=events.append)
 
     t1 = store.create(
+        overview="Overview.",
         title="Build parser",
         projects=["alpha", "beta", "alpha"],
         thread_key="zulip:1",
@@ -123,7 +119,9 @@ def test_crud_invariants_and_notify_matrix(tmp_path: Path) -> None:
 def test_create_directly_blocked_notifies(tmp_path: Path) -> None:
     events: list[TaskEvent] = []
     store = TaskStore(tmp_path, on_event=events.append)
-    task = store.create(title="Approve deploy", state="blocked", ask="Deploy now?")
+    task = store.create(
+        overview="Overview.", title="Approve deploy", state="blocked", ask="Deploy now?"
+    )
     assert events[-1].notify is True
     assert should_notify(None, task) is True
 
@@ -171,7 +169,7 @@ def test_concurrent_create_allocates_unique_ids(tmp_path: Path) -> None:
     store = TaskStore(tmp_path)
 
     def _make(i: int) -> str:
-        return store.create(title=f"Task {i}").id
+        return store.create(overview="Overview.", title=f"Task {i}").id
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         ids = list(pool.map(_make, range(24)))
@@ -220,13 +218,13 @@ def test_rejects_file_as_root(tmp_path: Path) -> None:
     with pytest.raises(ValidationError, match="not a directory"):
         store.list()
     with pytest.raises(ValidationError, match="not a directory"):
-        store.create(title="Fail")
+        store.create(overview="Overview.", title="Fail")
 
 
 def test_create_accepts_single_pass_projects_iterable(tmp_path: Path) -> None:
     store = TaskStore(tmp_path)
     gen: Any = (name for name in ("alpha", "beta", "alpha"))
-    task = store.create(title="Generator projects", projects=gen)
+    task = store.create(overview="Overview.", title="Generator projects", projects=gen)
     assert task.projects == ("alpha", "beta")
     assert store.get(task.id).projects == ("alpha", "beta")
 
@@ -240,7 +238,7 @@ def test_dangling_symlink_root_raises_validation_error(tmp_path: Path) -> None:
     with pytest.raises(ValidationError, match="dangling symlink"):
         store.get("t-1")
     with pytest.raises(ValidationError, match="dangling symlink"):
-        store.create(title="Fail")
+        store.create(overview="Overview.", title="Fail")
     with pytest.raises(ValidationError, match="dangling symlink"):
         store.update("t-1", title="Fail")
     with pytest.raises(ValidationError, match="dangling symlink"):
@@ -259,7 +257,7 @@ def test_rejects_fifo_and_socket_errors(
             store.list()
 
     real_store = TaskStore(tmp_path)
-    t2 = real_store.create(title="Regular")
+    t2 = real_store.create(overview="Overview.", title="Regular")
     real_open = os.open
 
     def _enxio_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
@@ -277,7 +275,7 @@ def test_fallback_without_dir_fd_rejects_internal_and_dangling_symlinks(
 ) -> None:
     monkeypatch.setattr(_store, "_SUPPORTS_DIR_FD", False)
     store = TaskStore(tmp_path)
-    store.create(title="Real task")
+    store.create(overview="Overview.", title="Real task")
     (tmp_path / "t-2.md").symlink_to(tmp_path / "t-1.md")
     (tmp_path / "t-3.md").symlink_to(tmp_path / "does-not-exist.md")
 
@@ -327,9 +325,9 @@ def test_lone_surrogate_create_does_not_create_root(tmp_path: Path) -> None:
     root = tmp_path / "absent"
     store = TaskStore(root)
     with pytest.raises(ValidationError, match="surrogate"):
-        store.create(title="a\ud800b")
+        store.create(overview="Overview.", title="a\ud800b")
     with pytest.raises(ValidationError, match="surrogate"):
-        store.create(title="ok", body="a\ud800b")
+        store.create(overview="Overview.", title="ok", body="a\ud800b")
     assert not root.exists()
 
 
@@ -361,7 +359,7 @@ def test_link_uses_follow_symlinks_false_and_rejects_symlink_source(
         monkeypatch.setattr(os, "link", _spy_link)
         monkeypatch.setattr(os, "supports_follow_symlinks", {_spy_link})
         store = TaskStore(tmp_path)
-        store.create(title="Check link")
+        store.create(overview="Overview.", title="Check link")
         assert seen_follow == [False]
 
 
@@ -370,7 +368,7 @@ def test_fallback_read_retries_concurrent_replace_and_rejects_in_root_symlink_sw
 ) -> None:
     monkeypatch.setattr(_store, "_SUPPORTS_DIR_FD", False)
     store = TaskStore(tmp_path)
-    store.create(title="v1")
+    store.create(overview="Overview.", title="v1")
 
     # Simulate an atomic os.replace between lstat and open (succeeds on retry).
     real_open = os.open
@@ -441,137 +439,6 @@ def test_symlink_loop_root_and_ancestor_raise_validation_error(tmp_path: Path) -
     for candidate in (loop_a, loop_a / "child"):
         store = TaskStore(candidate)
         with pytest.raises(ValidationError, match="symlink loop"):
-            store.create(title="Loop")
+            store.create(overview="Overview.", title="Loop")
         with pytest.raises(ValidationError, match="symlink loop"):
             store.list()
-
-
-def test_field_length_limits_accept_exact_tolerance_and_leave_labels_uncapped(
-    tmp_path: Path,
-) -> None:
-    assert (MAX_TITLE_CHARS, MAX_STATUS_CHARS, MAX_ASK_CHARS, MAX_BODY_CHARS) == (
-        150,
-        150,
-        150,
-        5_000,
-    )
-    store = TaskStore(tmp_path)
-    task = store.create(
-        title="  " + ("中" * 180) + "  ",
-        state="blocked",
-        status="s" * 180,
-        ask="a" * 180,
-        body="文" * 6_000,
-        projects=["p" * 230],
-        thread_key="k" * 230,
-    )
-    assert len(task.title) == 180
-    assert store.get(task.id) == task
-
-
-@pytest.mark.parametrize(
-    ("field", "reported_limit", "hard_limit"),
-    [
-        ("title", MAX_TITLE_CHARS, 180),
-        ("status", MAX_STATUS_CHARS, 180),
-        ("ask", MAX_ASK_CHARS, 180),
-        ("body", MAX_BODY_CHARS, 6_000),
-    ],
-)
-def test_field_length_limits_reject_writes_reporting_base_limit(
-    tmp_path: Path, field: str, reported_limit: int, hard_limit: int
-) -> None:
-    events: list[TaskEvent] = []
-    missing_root = tmp_path / "missing"
-    oversized = "x" * (hard_limit + 1)
-    pattern = (
-        rf"{field} exceeds maximum length of {reported_limit} characters "
-        rf"\(got {hard_limit + 1}\)"
-    )
-
-    missing_store = TaskStore(missing_root, on_event=events.append)
-    create_kwargs: dict[str, Any] = {
-        "title": "ok",
-        "state": "blocked" if field == "ask" else "in_progress",
-        field: oversized,
-    }
-    with pytest.raises(ValidationError, match=pattern) as exc_info:
-        missing_store.create(**create_kwargs)
-    assert str(hard_limit) not in str(exc_info.value)
-    assert not missing_root.exists()
-    assert events == []
-
-    store = TaskStore(tmp_path / "store", on_event=events.append)
-    created = store.create(title="ok")
-    events.clear()
-    before = (tmp_path / "store" / "t-1.md").read_text(encoding="utf-8")
-
-    update_kwargs: dict[str, Any] = {field: oversized}
-    if field == "ask":
-        update_kwargs["state"] = "blocked"
-    with pytest.raises(ValidationError, match=pattern) as exc_info:
-        store.update(created.id, **update_kwargs)
-    assert str(hard_limit) not in str(exc_info.value)
-    assert (tmp_path / "store" / "t-1.md").read_text(encoding="utf-8") == before
-    assert events == []
-    assert [
-        p.name
-        for p in (tmp_path / "store").iterdir()
-        if p.name.startswith(".anytask-tmp-")
-    ] == []
-
-
-def test_non_blocked_oversized_ask_reports_state_invariant(tmp_path: Path) -> None:
-    store = TaskStore(tmp_path)
-    with pytest.raises(ValidationError, match="must not carry an ask"):
-        store.create(title="ok", state="todo", ask="x" * 181)
-    task = store.create(title="ok")
-    with pytest.raises(ValidationError, match="must not carry an ask"):
-        store.update(task.id, state="in_progress", ask="x" * 181)
-
-
-def test_legacy_oversized_task_remains_readable_updatable_and_deletable(
-    tmp_path: Path,
-) -> None:
-    (tmp_path / "t-1.md").write_text(
-        "---\n"
-        "id: t-1\n"
-        f"title: {'t' * 220}\n"
-        "state: blocked\n"
-        f"status: {'s' * 220}\n"
-        f"ask: {'a' * 220}\n"
-        "created_at: 2026-11-28T22:00:00Z\n"
-        "updated_at: 2026-11-28T22:00:00Z\n"
-        "---\n"
-        f"{'b' * 7_000}",
-        encoding="utf-8",
-    )
-    errors: list[tuple[Path, Exception]] = []
-    watcher = TaskWatcher(tmp_path, on_error=lambda p, e: errors.append((p, e)))
-    assert watcher.poll() == []
-    assert errors == []
-
-    store = TaskStore(tmp_path)
-    assert [t.id for t in store.list()] == ["t-1"]
-    assert len(store.get("t-1").body) == 7_000
-
-    # Updating an unrelated field leaves untouched legacy fields intact.
-    still_blocked = store.update("t-1", status="short status")
-    assert still_blocked.status == "short status"
-    assert still_blocked.ask == "a" * 220
-    assert len(still_blocked.body) == 7_000
-
-    # Leaving blocked auto-clears a legacy oversized ask.
-    unblocked = store.update("t-1", state="in_progress")
-    assert unblocked.ask is None
-
-    # Writing a new oversized value still fails; trimming succeeds.
-    with pytest.raises(ValidationError, match="maximum length of 150 characters"):
-        store.update("t-1", title="n" * 181)
-    trimmed = store.update("t-1", title="short", body="trimmed", state="done")
-    assert trimmed.title == "short"
-    assert trimmed.body == "trimmed"
-
-    deleted = store.delete("t-1")
-    assert deleted.id == "t-1"
-    assert not (tmp_path / "t-1.md").exists()

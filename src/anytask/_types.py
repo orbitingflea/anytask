@@ -14,12 +14,14 @@ ENV_ROOT = "ANYTASK_ROOT"
 ENV_PROJECT = "ANYTASK_PROJECT"
 
 # Reported limits shown in errors; enforcement allows 20% headroom for rounding.
-MAX_TITLE_CHARS = 150
+MAX_TITLE_CHARS = 60
+MAX_OVERVIEW_CHARS = 400
 MAX_STATUS_CHARS = 150
 MAX_ASK_CHARS = 150
 MAX_BODY_CHARS = 5_000
 
-_HARD_TITLE_CHARS = 180
+_HARD_TITLE_CHARS = 72
+_HARD_OVERVIEW_CHARS = 480
 _HARD_STATUS_CHARS = 180
 _HARD_ASK_CHARS = 180
 _HARD_BODY_CHARS = 6_000
@@ -69,11 +71,13 @@ class Task:
     thread_key: str | None = None
     status: str | None = None
     ask: str | None = None
+    overview: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
             "title": self.title,
+            "overview": self.overview,
             "state": self.state,
             "projects": list(self.projects),
             "thread_key": self.thread_key,
@@ -130,51 +134,56 @@ def validate_state(state: str) -> TaskState:
     return cast(TaskState, state)
 
 
+_TOO_LONG_HINTS: dict[str, str] = {
+    "title": (
+        "Raise the abstraction level instead of compressing wording: drop "
+        "details, steps, dates, paths, numbers, and codenames so it only names "
+        "the core topic (or split the task)."
+    ),
+    "overview": (
+        "Raise the abstraction level instead of compressing wording: drop "
+        "technical details, branches, numbers, and codenames, move them to "
+        "body, and keep only a qualitative summary."
+    ),
+    "status": "Keep wording natural and move extra detail to body.",
+    "ask": "Keep wording natural and move extra detail to body.",
+}
+
+
 def _check_max_length(
     value: str, field: str, *, reported_limit: int, hard_limit: int
 ) -> None:
-    if len(value) > hard_limit:
+    if len(value) <= hard_limit:
+        return
+    hint = _TOO_LONG_HINTS.get(field)
+    if hint is None:
         raise ValidationError(
             f"{field} exceeds maximum length of {reported_limit} characters "
             f"(got {len(value)})"
         )
+    raise ValidationError(
+        f"{field} exceeds {reported_limit} characters (got {len(value)}). {hint}"
+    )
 
 
 def validate_field_lengths(
     *,
     title: str | None = None,
+    overview: str | None = None,
     status: str | None = None,
     ask: str | None = None,
     body: str | None = None,
 ) -> None:
-    if title is not None:
-        _check_max_length(
-            title,
-            "title",
-            reported_limit=MAX_TITLE_CHARS,
-            hard_limit=_HARD_TITLE_CHARS,
-        )
-    if status is not None:
-        _check_max_length(
-            status,
-            "status",
-            reported_limit=MAX_STATUS_CHARS,
-            hard_limit=_HARD_STATUS_CHARS,
-        )
-    if ask is not None:
-        _check_max_length(
-            ask,
-            "ask",
-            reported_limit=MAX_ASK_CHARS,
-            hard_limit=_HARD_ASK_CHARS,
-        )
-    if body is not None:
-        _check_max_length(
-            body,
-            "body",
-            reported_limit=MAX_BODY_CHARS,
-            hard_limit=_HARD_BODY_CHARS,
-        )
+    checks = (
+        ("title", title, MAX_TITLE_CHARS, _HARD_TITLE_CHARS),
+        ("overview", overview, MAX_OVERVIEW_CHARS, _HARD_OVERVIEW_CHARS),
+        ("status", status, MAX_STATUS_CHARS, _HARD_STATUS_CHARS),
+        ("ask", ask, MAX_ASK_CHARS, _HARD_ASK_CHARS),
+        ("body", body, MAX_BODY_CHARS, _HARD_BODY_CHARS),
+    )
+    for field, value, reported, hard in checks:
+        if value is not None:
+            _check_max_length(value, field, reported_limit=reported, hard_limit=hard)
 
 
 def validate_inline(value: str, field: str) -> str:
@@ -263,6 +272,7 @@ def make_task(
     created_at: str,
     updated_at: str,
     body: str = "",
+    overview: str | None = None,
     projects: Sequence[str] | None = None,
     thread_key: str | None = None,
     status: str | None = None,
@@ -270,6 +280,7 @@ def make_task(
 ) -> Task:
     checked_id = validate_task_id(task_id)
     checked_title = validate_inline(title, "title")
+    checked_overview = validate_optional_inline(overview, "overview")
     checked_state = validate_state(state)
     parse_timestamp(created_at, "created_at")
     parse_timestamp(updated_at, "updated_at")
@@ -285,6 +296,7 @@ def make_task(
         created_at=created_at,
         updated_at=updated_at,
         body=checked_body,
+        overview=checked_overview,
         projects=checked_projects,
         thread_key=checked_thread,
         status=checked_status,

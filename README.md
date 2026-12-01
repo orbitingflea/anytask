@@ -14,13 +14,13 @@ Each task is one Markdown file, such as `<root>/t-1.md`, with YAML frontmatter a
 
 ```bash
 pip install -e .
-anytask create --title "Fix login timeout" --state in_progress --status "Reproducing"
+anytask create --title "Fix login timeout" --overview "Users are signed out after five minutes of inactivity; investigate session renewal." --state in_progress --status "Reproducing"
 anytask list
 anytask update t-1 --state blocked --ask "Should the timeout be 30s or 60s?"
 anytask watch
 ```
 
-Set the storage directory with `--root <dir>` or `ANYTASK_ROOT`, and run `anytask --help` for all commands. For coding agents, point your agent to [skills/anytask/SKILL.md](skills/anytask/SKILL.md).
+Set the storage directory with `--root <dir>` or `ANYTASK_ROOT`, and run `anytask --help` for all commands. For coding agents, point your agent to [skills/anytask/SKILL.md](skills/anytask/SKILL.md), or customize its local rules block with `anytask render-skill`.
 
 ## License
 

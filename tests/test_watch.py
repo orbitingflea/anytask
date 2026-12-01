@@ -10,7 +10,12 @@ from anytask import TaskEvent, TaskStore, TaskWatcher, ValidationError, watch_ta
 
 def test_watcher_silent_seed_and_lifecycle_events(tmp_path: Path) -> None:
     store = TaskStore(tmp_path)
-    store.create(title="Pre-existing", state="blocked", ask="Already waiting?")
+    store.create(
+        overview="Overview.",
+        title="Pre-existing",
+        state="blocked",
+        ask="Already waiting?",
+    )
 
     watcher = TaskWatcher(tmp_path)
     assert watcher.poll() == []
@@ -29,8 +34,8 @@ def test_watcher_silent_seed_and_lifecycle_events(tmp_path: Path) -> None:
     assert events[0].notify is True
 
     # Creating a new blocked task notifies; todo stays quiet.
-    store.create(title="Second", state="todo")
-    store.create(title="Third", state="blocked", ask="Confirm?")
+    store.create(overview="Overview.", title="Second", state="todo")
+    store.create(overview="Overview.", title="Third", state="blocked", ask="Confirm?")
     events = watcher.poll()
     assert [(e.task_id, e.notify) for e in events] == [("t-2", False), ("t-3", True)]
 
@@ -49,7 +54,7 @@ def test_watcher_emit_initial_and_missing_root(tmp_path: Path) -> None:
     assert watcher.poll() == []
 
     store = TaskStore(missing)
-    store.create(title="Arrived")
+    store.create(overview="Overview.", title="Arrived")
     events = watcher.poll()
     assert [e.task_id for e in events] == ["t-1"]
 
@@ -61,7 +66,7 @@ def test_watcher_emit_initial_and_missing_root(tmp_path: Path) -> None:
 
 def test_watcher_preserves_snapshot_on_malformed_file(tmp_path: Path) -> None:
     store = TaskStore(tmp_path)
-    original = store.create(title="Good task")
+    original = store.create(overview="Overview.", title="Good task")
     errors: list[tuple[Path, Exception]] = []
     watcher = TaskWatcher(tmp_path, on_error=lambda p, e: errors.append((p, e)))
 
@@ -159,7 +164,7 @@ def test_watch_tasks_stops_and_validates_interval(
     thread.start()
     try:
         assert seeded.wait(timeout=2.0)
-        TaskStore(tmp_path).create(title="Live")
+        TaskStore(tmp_path).create(overview="Overview.", title="Live")
         assert ready.wait(timeout=2.0)
     finally:
         stop.set()
@@ -172,7 +177,7 @@ def test_watch_tasks_stops_and_validates_interval(
 def test_watcher_handles_huge_id_and_dangling_root_symlink(tmp_path: Path) -> None:
     root = tmp_path / "store"
     store = TaskStore(root)
-    store.create(title="Ok")
+    store.create(overview="Overview.", title="Ok")
     errors: list[tuple[Path, Exception]] = []
     watcher = TaskWatcher(root, on_error=lambda p, e: errors.append((p, e)))
 

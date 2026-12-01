@@ -27,6 +27,8 @@ def test_cli_full_workflow_and_root_position(
             str(tmp_path),
             "--title",
             "Write tests",
+            "--overview",
+            "Exercise the CLI end to end.",
             "--project",
             "core",
             "--thread",
@@ -45,6 +47,7 @@ def test_cli_full_workflow_and_root_position(
     assert created["notify"] is False
     assert created["new"]["body"] == "body line 1\nbody line 2\n"
     assert created["new"]["projects"] == ["core"]
+    assert created["new"]["overview"] == "Exercise the CLI end to end."
 
     # --root before subcommand
     rc = main(["--root", str(tmp_path), "list"])
@@ -76,6 +79,7 @@ def test_cli_full_workflow_and_root_position(
     assert rc == 0
     shown = capsys.readouterr().out
     assert "ask: Ship now?" in shown
+    assert "title: Write tests\noverview: Exercise the CLI end to end.\n" in shown
     assert "body line 1\nbody line 2\n" in shown
 
     # Clear status/thread/projects and move to done (auto-clears ask).
@@ -123,15 +127,45 @@ def test_cli_env_project_default_and_no_project(
     monkeypatch.setenv("ANYTASK_ROOT", str(tmp_path))
     monkeypatch.setenv("ANYTASK_PROJECT", "alpha, beta")
 
-    assert main(["create", "--title", "Uses env", "--json"]) == 0
+    assert (
+        main(["create", "--overview", "Overview.", "--title", "Uses env", "--json"])
+        == 0
+    )
     ev1 = json.loads(capsys.readouterr().out)
     assert ev1["new"]["projects"] == ["alpha", "beta"]
 
-    assert main(["create", "--title", "Explicit", "--project", "gamma", "--json"]) == 0
+    assert (
+        main(
+            [
+                "create",
+                "--overview",
+                "Overview.",
+                "--title",
+                "Explicit",
+                "--project",
+                "gamma",
+                "--json",
+            ]
+        )
+        == 0
+    )
     ev2 = json.loads(capsys.readouterr().out)
     assert ev2["new"]["projects"] == ["gamma"]
 
-    assert main(["create", "--title", "None", "--no-project", "--json"]) == 0
+    assert (
+        main(
+            [
+                "create",
+                "--overview",
+                "Overview.",
+                "--title",
+                "None",
+                "--no-project",
+                "--json",
+            ]
+        )
+        == 0
+    )
     ev3 = json.loads(capsys.readouterr().out)
     assert ev3["new"]["projects"] == []
 
@@ -143,7 +177,20 @@ def test_cli_errors_return_nonzero(
     assert main(["show", "t-99", "--root", str(tmp_path)]) == 1
     assert "task not found" in capsys.readouterr().err
 
-    assert main(["create", "--root", str(tmp_path), "--title", "One"]) == 0
+    assert (
+        main(
+            [
+                "create",
+                "--root",
+                str(tmp_path),
+                "--overview",
+                "Overview.",
+                "--title",
+                "One",
+            ]
+        )
+        == 0
+    )
     assert capsys.readouterr().out.strip() == "t-1"
 
     assert main(["update", "t-1", "--root", str(tmp_path)]) == 1
@@ -186,7 +233,20 @@ def test_cli_watch_exits_zero_on_keyboard_interrupt(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert main(["create", "--root", str(tmp_path), "--title", "Seed"]) == 0
+    assert (
+        main(
+            [
+                "create",
+                "--root",
+                str(tmp_path),
+                "--overview",
+                "Overview.",
+                "--title",
+                "Seed",
+            ]
+        )
+        == 0
+    )
     capsys.readouterr()
 
     from anytask import _watch
@@ -220,7 +280,19 @@ def test_cli_non_watch_propagates_keyboard_interrupt(
 
     monkeypatch.setattr("sys.stdin", _InterruptStdin())
     with pytest.raises(KeyboardInterrupt):
-        main(["create", "--root", str(tmp_path), "--title", "Abort", "--body", "-"])
+        main(
+            [
+                "create",
+                "--root",
+                str(tmp_path),
+                "--overview",
+                "Overview.",
+                "--title",
+                "Abort",
+                "--body",
+                "-",
+            ]
+        )
 
 
 def test_cli_invalid_utf8_stdin_returns_one(
@@ -233,7 +305,19 @@ def test_cli_invalid_utf8_stdin_returns_one(
             raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
 
     monkeypatch.setattr("sys.stdin", _BadUtf8Stdin())
-    rc = main(["create", "--root", str(tmp_path), "--title", "Bad", "--body", "-"])
+    rc = main(
+        [
+            "create",
+            "--root",
+            str(tmp_path),
+            "--overview",
+            "Overview.",
+            "--title",
+            "Bad",
+            "--body",
+            "-",
+        ]
+    )
     assert rc == 1
     assert "not valid UTF-8" in capsys.readouterr().err
 
@@ -246,7 +330,17 @@ def test_cli_env_project_rejects_control_chars(
     env_val: str,
 ) -> None:
     monkeypatch.setenv("ANYTASK_PROJECT", env_val)
-    rc = main(["create", "--root", str(tmp_path), "--title", "Env bad"])
+    rc = main(
+        [
+            "create",
+            "--root",
+            str(tmp_path),
+            "--overview",
+            "Overview.",
+            "--title",
+            "Env bad",
+        ]
+    )
     assert rc == 1
     assert "control characters" in capsys.readouterr().err
 
@@ -268,20 +362,49 @@ def test_cli_rejects_oversized_fields_without_modifying_store(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     missing_root = tmp_path / "missing"
-    rc = main(["create", "--root", str(missing_root), "--title", "t" * 181])
+    rc = main(
+        [
+            "create",
+            "--root",
+            str(missing_root),
+            "--overview",
+            "Overview.",
+            "--title",
+            "t" * 73,
+        ]
+    )
     assert rc == 1
-    assert "title exceeds maximum length of 150 characters (got 181)" in (
+    assert "title exceeds 60 characters (got 73). Raise the abstraction level" in (
         capsys.readouterr().err
     )
     assert not missing_root.exists()
 
-    assert main(["create", "--root", str(tmp_path), "--title", "t" * 180]) == 0
+    assert (
+        main(
+            [
+                "create",
+                "--root",
+                str(tmp_path),
+                "--overview",
+                "Overview.",
+                "--title",
+                "t" * 72,
+            ]
+        )
+        == 0
+    )
     assert capsys.readouterr().out.strip() == "t-1"
     before = (tmp_path / "t-1.md").read_text(encoding="utf-8")
 
+    rc = main(["update", "t-1", "--root", str(tmp_path), "--overview", "o" * 481])
+    assert rc == 1
+    assert "overview exceeds 400 characters (got 481). Raise the abstraction" in (
+        capsys.readouterr().err
+    )
+
     rc = main(["update", "t-1", "--root", str(tmp_path), "--status", "s" * 181])
     assert rc == 1
-    assert "status exceeds maximum length of 150 characters (got 181)" in (
+    assert "status exceeds 150 characters (got 181). Keep wording natural" in (
         capsys.readouterr().err
     )
 
@@ -298,7 +421,7 @@ def test_cli_rejects_oversized_fields_without_modifying_store(
         ]
     )
     assert rc == 1
-    assert "ask exceeds maximum length of 150 characters (got 181)" in (
+    assert "ask exceeds 150 characters (got 181). Keep wording natural" in (
         capsys.readouterr().err
     )
 
@@ -310,3 +433,41 @@ def test_cli_rejects_oversized_fields_without_modifying_store(
     )
 
     assert (tmp_path / "t-1.md").read_text(encoding="utf-8") == before
+
+
+def test_cli_create_requires_overview_and_update_replaces_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        main(["create", "--root", str(tmp_path), "--title", "No overview"])
+    assert exc_info.value.code == 2
+    assert "--overview" in capsys.readouterr().err
+    assert not tmp_path.joinpath("t-1.md").exists()
+
+    assert (
+        main(["create", "--root", str(tmp_path), "--title", "T", "--overview", " "])
+        == 1
+    )
+    assert "overview must be non-empty" in capsys.readouterr().err
+
+    assert (
+        main(["create", "--root", str(tmp_path), "--title", "T", "--overview", "A."])
+        == 0
+    )
+    capsys.readouterr()
+    assert main(["update", "t-1", "--root", str(tmp_path), "--overview", "B."]) == 0
+    capsys.readouterr()
+    assert main(["show", "t-1", "--root", str(tmp_path), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["overview"] == "B."
+
+
+def test_cli_show_legacy_task_omits_overview(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "t-1.md").write_text(
+        "---\nid: t-1\ntitle: Legacy\nstate: todo\n"
+        "created_at: 2026-11-28T22:00:00Z\nupdated_at: 2026-11-28T22:00:00Z\n---\n",
+        encoding="utf-8",
+    )
+    assert main(["show", "t-1", "--root", str(tmp_path)]) == 0
+    assert "overview" not in capsys.readouterr().out
