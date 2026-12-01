@@ -467,6 +467,7 @@ class TaskStore:
         self,
         *,
         title: str,
+        overview: str,
         state: str = "todo",
         body: str = "",
         projects: Sequence[str] | None = None,
@@ -482,6 +483,7 @@ class TaskStore:
             created_at=now,
             updated_at=now,
             body=body,
+            overview=validate_inline(overview, "overview"),
             projects=projects,
             thread_key=thread_key,
             status=status,
@@ -489,6 +491,7 @@ class TaskStore:
         )
         validate_field_lengths(
             title=template.title,
+            overview=template.overview,
             status=template.status,
             ask=template.ask,
             body=template.body,
@@ -529,6 +532,7 @@ class TaskStore:
         task_id: str,
         *,
         title: str | _UnsetType = _UNSET,
+        overview: str | _UnsetType = _UNSET,
         state: str | _UnsetType = _UNSET,
         body: str | _UnsetType = _UNSET,
         projects: Sequence[str] | _UnsetType = _UNSET,
@@ -546,6 +550,11 @@ class TaskStore:
             except FileNotFoundError as exc:
                 raise TaskNotFoundError(f"task not found: {checked_id}") from exc
             old = parse_task(old_text, expected_id=checked_id)
+            new_overview = (
+                old.overview
+                if isinstance(overview, _UnsetType)
+                else validate_inline(overview, "overview")
+            )
             new_state = (
                 old.state if isinstance(state, _UnsetType) else validate_state(state)
             )
@@ -560,6 +569,7 @@ class TaskStore:
                 created_at=old.created_at,
                 updated_at=now_utc(),
                 body=old.body if isinstance(body, _UnsetType) else body,
+                overview=new_overview,
                 projects=old.projects if isinstance(projects, _UnsetType) else projects,
                 thread_key=(
                     old.thread_key if isinstance(thread_key, _UnsetType) else thread_key
@@ -569,6 +579,9 @@ class TaskStore:
             )
             validate_field_lengths(
                 title=None if isinstance(title, _UnsetType) else updated.title,
+                overview=(
+                    None if isinstance(overview, _UnsetType) else updated.overview
+                ),
                 status=None if isinstance(status, _UnsetType) else updated.status,
                 ask=None if isinstance(ask, _UnsetType) else updated.ask,
                 body=None if isinstance(body, _UnsetType) else updated.body,
