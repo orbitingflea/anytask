@@ -67,11 +67,11 @@ class Task:
     created_at: str
     updated_at: str
     body: str = ""
-    overview: str | None = None
     projects: tuple[str, ...] = ()
     thread_key: str | None = None
     status: str | None = None
     ask: str | None = None
+    overview: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {

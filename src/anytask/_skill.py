@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+import importlib.resources
 import os
 import secrets
 import stat
@@ -14,13 +15,17 @@ LOCAL_END = "<!-- anytask:local-end -->"
 _MAX_TMP_ATTEMPTS = 128
 
 
-def default_template_path() -> Path:
-    path = Path(__file__).resolve().parents[2] / "skills" / "anytask" / "SKILL.md"
-    if not path.is_file():
+def read_default_template() -> str:
+    repo_path = Path(__file__).resolve().parents[2] / "skills" / "anytask" / "SKILL.md"
+    if repo_path.is_file():
+        return read_text_arg(str(repo_path), "template")
+    try:
+        bundled = importlib.resources.files("anytask._skills").joinpath("SKILL.md")
+        return bundled.read_text(encoding="utf-8")
+    except (FileNotFoundError, ModuleNotFoundError, OSError):
         raise ValidationError(
-            f"default skill template not found: {path}; pass --template"
-        )
-    return path
+            "default skill template not found; pass --template"
+        ) from None
 
 
 def read_text_arg(raw: str, what: str) -> str:
@@ -37,9 +42,12 @@ def read_text_arg(raw: str, what: str) -> str:
 def render_skill(template: str, local: str) -> str:
     if "\x00" in local or _has_surrogate(local):
         raise ValidationError("local text must not contain NUL or lone surrogates")
-    cleaned = local.strip()
-    if not cleaned:
+    cleaned = local.strip("\r\n")
+    if not cleaned.strip():
         raise ValidationError("local text must be non-empty")
+    for marker in (LOCAL_START, LOCAL_END):
+        if marker in cleaned:
+            raise ValidationError(f"local text must not contain {marker}")
     for marker in (LOCAL_START, LOCAL_END):
         count = template.count(marker)
         if count != 1:
@@ -74,10 +82,11 @@ def write_atomic(path: Path, text: str) -> None:
         | getattr(os, "O_BINARY", 0)
         | getattr(os, "O_CLOEXEC", 0)
     )
+    create_mode = 0o600 if old_st is not None else 0o666
     for _ in range(_MAX_TMP_ATTEMPTS):
         tmp = parent / f".{path.name}.anytask-tmp-{secrets.token_hex(8)}"
         try:
-            fd = os.open(tmp, flags, 0o666)
+            fd = os.open(tmp, flags, create_mode)
             break
         except FileExistsError:
             continue
@@ -85,12 +94,13 @@ def write_atomic(path: Path, text: str) -> None:
         raise OSError(errno.EEXIST, "failed to allocate temporary output file")
     try:
         with os.fdopen(fd, "wb") as handle:
-            if old_st is not None:
-                os.fchmod(handle.fileno(), stat.S_IMODE(old_st.st_mode))
             handle.write(text.encode("utf-8"))
             handle.flush()
+            if old_st is not None:
+                fchmod = getattr(os, "fchmod", None)
+                if fchmod is not None:
+                    fchmod(handle.fileno(), stat.S_IMODE(old_st.st_mode))
             os.fsync(handle.fileno())
-        # os.replace swaps the directory entry and never writes through a symlink.
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -110,8 +120,12 @@ def run_render_skill(
     if local is None:
         assert local_file is not None
         local = read_text_arg(local_file, "local file")
-    template_path = default_template_path() if template is None else Path(template)
-    rendered = render_skill(read_text_arg(str(template_path), "template"), local)
+    template_text = (
+        read_default_template()
+        if template is None
+        else read_text_arg(template, "template")
+    )
+    rendered = render_skill(template_text, local)
     if output is None:
         sys.stdout.write(rendered)
     else:

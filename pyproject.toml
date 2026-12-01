@@ -22,8 +22,15 @@ anytask = "anytask._cli:entrypoint"
 [project.optional-dependencies]
 dev = ["black", "pyrefly", "pytest", "ruff"]
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.setuptools]
+packages = ["anytask", "anytask._skills"]
+
+[tool.setuptools.package-dir]
+anytask = "src/anytask"
+"anytask._skills" = "skills/anytask"
+
+[tool.setuptools.package-data]
+"anytask._skills" = ["SKILL.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
