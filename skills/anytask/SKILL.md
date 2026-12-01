@@ -23,7 +23,7 @@ A task holds the current snapshot, not a history log:
 - `overview` (max 400 chars, required on create): A 24-second qualitative summary (target ~60 English words or ~100 Chinese chars) giving a reader with zero background the problem, goal, and current direction. Omit unnecessary technical details, codenames, and raw data.
 - `body` (max 5000 chars): Free-form Markdown notes for agents working on the task (paths, links, approach, checklists, detailed progress, outcomes).
 - `projects`: Optional list of project labels (typically one).
-- `thread_key` (optional): ID of the task's single leader thread (owner of progress and point of contact). Set to your session's `anychat` thread ID on create (empty if none), and update or clear it on takeover.
+- `thread_key` (optional): ID of the task's single leader thread (owner of progress and point of contact). On create or takeover, use your session's `anychat` thread ID; if none, fall back to `T3CODE_THREAD_ID`; if neither is set, leave it empty on create or clear it on takeover.
 - `state` is `todo`, `in_progress`, `blocked`, or `done`:
   - `todo`: Not started yet.
   - `in_progress`: Active work. Set `status` (max 150 chars), a one-line progress summary.
@@ -53,4 +53,4 @@ anytask update <id> --state in_progress --thread <thread-id> --status "..."
 anytask update <id> --state done --clear-status --body "..."
 ```
 
-`--body -` reads stdin. Pass `--thread <thread-id>` with your session's `anychat` thread ID when creating or taking over a task; if your session has none, omit it on `create` and pass `--clear-thread` on takeover. `update` replaces passed fields instead of appending, and leaving `blocked` clears `ask` automatically. See `anytask --help` or `anytask <cmd> --help` for `delete`, `render-skill`, `--clear-*`, and other flags.
+`--body -` reads stdin. On create or takeover, pass `--thread <thread-id>` with your session's `anychat` thread ID, or `T3CODE_THREAD_ID` if no `anychat` thread ID is available; if neither is set, omit `--thread` on `create` and pass `--clear-thread` on takeover. `update` replaces passed fields instead of appending, and leaving `blocked` clears `ask` automatically. See `anytask --help` or `anytask <cmd> --help` for `delete`, `render-skill`, `--clear-*`, and other flags.
