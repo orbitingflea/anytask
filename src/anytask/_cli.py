@@ -8,6 +8,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from anytask._mcp import serve_state_mcp
 from anytask._skill import run_render_skill
 from anytask._store import TaskStore, default_root
 from anytask._types import (
@@ -184,6 +185,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Emit existing tasks on startup.",
     )
 
+    mcp_p = sub.add_parser(
+        "state-mcp",
+        help="Run a stdio MCP server restricted to reads and state updates.",
+    )
+    _add_root_arg(mcp_p, suppress=True)
+
     skill_p = sub.add_parser(
         "render-skill", help="Fill the local-conventions block of SKILL.md."
     )
@@ -318,6 +325,14 @@ def _cmd_watch(args: argparse.Namespace) -> None:
         pass
 
 
+def _cmd_state_mcp(args: argparse.Namespace) -> None:
+    root = _resolve_root(getattr(args, "root", None))
+    try:
+        serve_state_mcp(root)
+    except KeyboardInterrupt:
+        pass
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
@@ -330,6 +345,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         elif args.cmd == "watch":
             _cmd_watch(args)
+        elif args.cmd == "state-mcp":
+            _cmd_state_mcp(args)
         else:
             events: _Events = []
             root = _resolve_root(getattr(args, "root", None))

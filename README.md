@@ -20,7 +20,7 @@ anytask update t-1 --state blocked --ask "Should the timeout be 30s or 60s?"
 anytask watch
 ```
 
-Set the storage directory with `--root <dir>` or `ANYTASK_ROOT`, and run `anytask --help` for all commands. For coding agents, point your agent to [skills/anytask/SKILL.md](skills/anytask/SKILL.md), or customize its local rules block with `anytask render-skill`.
+Set the storage directory with `--root <dir>` or `ANYTASK_ROOT`, and run `anytask --help` for all commands. For coding agents, point your agent to [skills/anytask/SKILL.md](skills/anytask/SKILL.md), or customize its local rules block with `anytask render-skill`. For low-privilege background helpers, run `anytask state-mcp` to start a stdio MCP server restricted to reads and state updates.
 
 ## License
 
