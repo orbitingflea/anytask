@@ -4,7 +4,7 @@ import argparse
 import json
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +18,7 @@ from anytask._types import (
     TaskEvent,
     ValidationError,
 )
-from anytask._watch import validate_interval, watch_tasks
+from anytask._watch import watch_tasks
 
 
 def _read_body_arg(raw: str) -> str:
@@ -209,9 +209,117 @@ def _dump_json(payload: Any) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
+_Events = list[TaskEvent]
+
+
+def _cmd_list(args: argparse.Namespace, store: TaskStore, _events: _Events) -> None:
+    tasks = store.list(
+        include_done=args.all,
+        state=args.state,
+        project=args.project,
+        thread_key=args.thread_key,
+    )
+    if args.json:
+        print(_dump_json([t.to_dict() for t in tasks]))
+    else:
+        for task in tasks:
+            print(_format_list_line(task))
+
+
+def _cmd_show(args: argparse.Namespace, store: TaskStore, _events: _Events) -> None:
+    task = store.get(args.id)
+    if args.json:
+        print(_dump_json(task.to_dict()))
+    else:
+        sys.stdout.write(_format_show(task))
+
+
+def _cmd_create(args: argparse.Namespace, store: TaskStore, events: _Events) -> None:
+    if args.no_project:
+        projects: list[str] = []
+    elif args.projects is not None:
+        projects = args.projects
+    else:
+        projects = _env_projects()
+    task = store.create(
+        title=args.title,
+        overview=args.overview,
+        state=args.state,
+        body=_read_body_arg(args.body),
+        projects=projects,
+        thread_key=args.thread_key,
+        status=args.status,
+        ask=args.ask,
+    )
+    print(_dump_json(events[-1].to_dict()) if args.json else task.id)
+
+
+def _cmd_update(args: argparse.Namespace, store: TaskStore, events: _Events) -> None:
+    kwargs: dict[str, Any] = {}
+    for name in ("title", "overview", "state", "ask"):
+        if getattr(args, name) is not None:
+            kwargs[name] = getattr(args, name)
+    if args.clear_status:
+        kwargs["status"] = None
+    elif args.status is not None:
+        kwargs["status"] = args.status
+    if args.clear_thread:
+        kwargs["thread_key"] = None
+    elif args.thread_key is not None:
+        kwargs["thread_key"] = args.thread_key
+    if args.clear_projects:
+        kwargs["projects"] = ()
+    elif args.projects is not None:
+        kwargs["projects"] = args.projects
+    if args.body is not None:
+        kwargs["body"] = _read_body_arg(args.body)
+    if not kwargs:
+        raise ValidationError("update requires at least one field flag")
+    task = store.update(args.id, **kwargs)
+    if args.json:
+        print(_dump_json(events[-1].to_dict()))
+    else:
+        print(_format_list_line(task))
+
+
+def _cmd_delete(args: argparse.Namespace, store: TaskStore, events: _Events) -> None:
+    removed = store.delete(args.id)
+    print(_dump_json(events[-1].to_dict()) if args.json else removed.id)
+
+
+_TASK_COMMANDS: dict[str, Callable[[argparse.Namespace, TaskStore, _Events], None]] = {
+    "list": _cmd_list,
+    "show": _cmd_show,
+    "create": _cmd_create,
+    "update": _cmd_update,
+    "delete": _cmd_delete,
+}
+
+
+def _emit_line(event: TaskEvent) -> None:
+    print(_dump_json(event.to_dict()), flush=True)
+
+
+def _report_error(path: Path, exc: Exception) -> None:
+    print(f"anytask: {path.name}: {exc}", file=sys.stderr, flush=True)
+
+
+def _cmd_watch(args: argparse.Namespace) -> None:
+    root = _resolve_root(getattr(args, "root", None))
+    try:
+        watch_tasks(
+            root,
+            _emit_line,
+            interval=args.interval,
+            emit_initial=args.emit_initial,
+            on_error=_report_error,
+        )
+    except KeyboardInterrupt:
+        pass
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = _build_parser()
-    args = parser.parse_args(argv)
+    args = _build_parser().parse_args(argv)
     try:
         if args.cmd == "render-skill":
             run_render_skill(
@@ -220,124 +328,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 template=args.template,
                 output=args.output,
             )
-            return 0
-
-        root = _resolve_root(getattr(args, "root", None))
-        events: list[TaskEvent] = []
-        store = TaskStore(root, on_event=events.append)
-
-        if args.cmd == "list":
-            tasks = store.list(
-                include_done=args.all,
-                state=args.state,
-                project=args.project,
-                thread_key=args.thread_key,
-            )
-            if args.json:
-                print(_dump_json([t.to_dict() for t in tasks]))
-            else:
-                for task in tasks:
-                    print(_format_list_line(task))
-            return 0
-
-        if args.cmd == "show":
-            task = store.get(args.id)
-            if args.json:
-                print(_dump_json(task.to_dict()))
-            else:
-                sys.stdout.write(_format_show(task))
-            return 0
-
-        if args.cmd == "create":
-            if args.no_project:
-                projects: list[str] = []
-            elif args.projects is not None:
-                projects = args.projects
-            else:
-                projects = _env_projects()
-            task = store.create(
-                title=args.title,
-                overview=args.overview,
-                state=args.state,
-                body=_read_body_arg(args.body),
-                projects=projects,
-                thread_key=args.thread_key,
-                status=args.status,
-                ask=args.ask,
-            )
-            if args.json:
-                print(_dump_json(events[-1].to_dict()))
-            else:
-                print(task.id)
-            return 0
-
-        if args.cmd == "update":
-            kwargs: dict[str, Any] = {}
-            if args.title is not None:
-                kwargs["title"] = args.title
-            if args.overview is not None:
-                kwargs["overview"] = args.overview
-            if args.state is not None:
-                kwargs["state"] = args.state
-            if args.ask is not None:
-                kwargs["ask"] = args.ask
-            if args.clear_status:
-                kwargs["status"] = None
-            elif args.status is not None:
-                kwargs["status"] = args.status
-            if args.clear_thread:
-                kwargs["thread_key"] = None
-            elif args.thread_key is not None:
-                kwargs["thread_key"] = args.thread_key
-            if args.clear_projects:
-                kwargs["projects"] = ()
-            elif args.projects is not None:
-                kwargs["projects"] = args.projects
-            if args.body is not None:
-                kwargs["body"] = _read_body_arg(args.body)
-            if not kwargs:
-                raise ValidationError("update requires at least one field flag")
-            task = store.update(args.id, **kwargs)
-            event = events[-1]
-            if args.json:
-                print(_dump_json(event.to_dict()))
-            else:
-                print(_format_list_line(task))
-            return 0
-
-        if args.cmd == "delete":
-            removed = store.delete(args.id)
-            if args.json:
-                print(_dump_json(events[-1].to_dict()))
-            else:
-                print(removed.id)
-            return 0
-
-        if args.cmd == "watch":
-            interval = validate_interval(args.interval)
-
-            def _emit_line(event: TaskEvent) -> None:
-                print(_dump_json(event.to_dict()), flush=True)
-
-            def _report_error(path: Path, exc: Exception) -> None:
-                print(f"anytask: {path.name}: {exc}", file=sys.stderr, flush=True)
-
-            try:
-                watch_tasks(
-                    root,
-                    _emit_line,
-                    interval=interval,
-                    emit_initial=args.emit_initial,
-                    on_error=_report_error,
-                )
-            except KeyboardInterrupt:
-                return 0
-            return 0
-
-        raise ValidationError(f"unknown command: {args.cmd}")
+        elif args.cmd == "watch":
+            _cmd_watch(args)
+        else:
+            events: _Events = []
+            root = _resolve_root(getattr(args, "root", None))
+            store = TaskStore(root, on_event=events.append)
+            _TASK_COMMANDS[args.cmd](args, store, events)
     except (AnytaskError, OSError) as exc:
         print(f"anytask: {exc}", file=sys.stderr)
         return 1
+    return 0
 
 
 def entrypoint() -> int:
