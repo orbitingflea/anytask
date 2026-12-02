@@ -39,10 +39,13 @@ def test_invalid_create_does_not_create_root(tmp_path: Path) -> None:
     assert not root.exists()
 
 
-def test_crud_invariants_and_notify_matrix(tmp_path: Path) -> None:
+def _last(events: list[TaskEvent]) -> TaskEvent:
+    return events[-1]
+
+
+def test_create_dedups_projects_and_emits_quiet_event(tmp_path: Path) -> None:
     events: list[TaskEvent] = []
     store = TaskStore(tmp_path, on_event=events.append)
-
     t1 = store.create(
         overview="Overview.",
         title="Build parser",
@@ -53,21 +56,30 @@ def test_crud_invariants_and_notify_matrix(tmp_path: Path) -> None:
     )
     assert t1.id == "t-1"
     assert t1.projects == ("alpha", "beta")
-    assert events[-1].old is None
-    assert events[-1].new == t1
-    assert events[-1].notify is False
+    assert _last(events).old is None
+    assert _last(events).new == t1
+    assert _last(events).notify is False
 
-    # Entering blocked without ask fails.
+
+def test_blocked_ask_invariants_and_notify_matrix(tmp_path: Path) -> None:
+    events: list[TaskEvent] = []
+    store = TaskStore(tmp_path, on_event=events.append)
+    store.create(
+        overview="Overview.",
+        title="Build parser",
+        projects=["alpha", "beta"],
+        thread_key="zulip:1",
+        status="drafting",
+    )
+
     with pytest.raises(ValidationError, match="requires a non-empty ask"):
         store.update("t-1", state="blocked")
 
-    # Entering blocked with ask notifies.
     t1_b1 = store.update("t-1", state="blocked", ask="Pick format?")
     assert t1_b1.state == "blocked"
     assert t1_b1.ask == "Pick format?"
-    assert events[-1].notify is True
+    assert _last(events).notify is True
 
-    # Editing body/status/title/projects while blocked does NOT re-notify.
     t1_b2 = store.update(
         "t-1",
         body="added details",
@@ -75,41 +87,41 @@ def test_crud_invariants_and_notify_matrix(tmp_path: Path) -> None:
         projects=["alpha"],
     )
     assert t1_b2.ask == "Pick format?"
-    assert events[-1].notify is False
+    assert _last(events).notify is False
 
-    # Changing ask while blocked DOES re-notify.
     t1_b3 = store.update("t-1", ask="Pick JSON or YAML?")
     assert t1_b3.ask == "Pick JSON or YAML?"
-    assert events[-1].notify is True
+    assert _last(events).notify is True
 
-    # Same ask text while blocked does NOT re-notify.
     store.update("t-1", ask="Pick JSON or YAML?")
-    assert events[-1].notify is False
+    assert _last(events).notify is False
 
-    # Leaving blocked with explicit ask fails.
     with pytest.raises(ValidationError, match="must not carry an ask"):
         store.update("t-1", state="in_progress", ask="leftover")
 
-    # Leaving blocked without ask auto-clears ask and is quiet.
     t1_run = store.update("t-1", state="in_progress", status=None, thread_key=None)
     assert t1_run.ask is None
     assert t1_run.status is None
     assert t1_run.thread_key is None
-    assert events[-1].notify is False
+    assert _last(events).notify is False
 
-    # Done hides from default list.
+
+def test_done_hidden_from_default_list_and_delete_is_quiet(tmp_path: Path) -> None:
+    events: list[TaskEvent] = []
+    store = TaskStore(tmp_path, on_event=events.append)
+    store.create(overview="Overview.", title="Build parser")
+
     store.update("t-1", state="done", body="shipped")
-    assert events[-1].notify is False
+    assert _last(events).notify is False
     assert store.list() == []
     assert [t.id for t in store.list(include_done=True)] == ["t-1"]
     assert [t.id for t in store.list(state="done")] == ["t-1"]
 
-    # Delete emits quiet delete event.
     deleted = store.delete("t-1")
     assert deleted.id == "t-1"
-    assert events[-1].old == deleted
-    assert events[-1].new is None
-    assert events[-1].notify is False
+    assert _last(events).old == deleted
+    assert _last(events).new is None
+    assert _last(events).notify is False
     assert not (tmp_path / "t-1.md").exists()
 
     with pytest.raises(TaskNotFoundError):
@@ -372,12 +384,15 @@ def test_fallback_read_retries_concurrent_replace_and_rejects_in_root_symlink_sw
 
     # Simulate an atomic os.replace between lstat and open (succeeds on retry).
     real_open = os.open
-    replaced = False
+    replacements: list[str] = []
 
     def _open_after_replace(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
-        nonlocal replaced
-        if not replaced and str(path).endswith("t-1.md") and flags & os.O_WRONLY == 0:
-            replaced = True
+        if (
+            not replacements
+            and str(path).endswith("t-1.md")
+            and flags & os.O_WRONLY == 0
+        ):
+            replacements.append(str(path))
             new_tmp = tmp_path / ".swap"
             new_tmp.write_text(
                 "---\n"
@@ -394,7 +409,7 @@ def test_fallback_read_retries_concurrent_replace_and_rejects_in_root_symlink_sw
 
     monkeypatch.setattr(os, "open", _open_after_replace)
     assert store.get("t-1").title == "v2"
-    assert replaced is True
+    assert len(replacements) == 1
 
     # Simulate rename-inside-root + symlink swap pointing to moved file (same inode).
     swapped = False

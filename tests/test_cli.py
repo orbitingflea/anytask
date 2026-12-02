@@ -6,25 +6,18 @@ from pathlib import Path
 
 import pytest
 
-from anytask import TaskEvent
+from anytask import TaskEvent, TaskWatcher, ValidationError, default_root
 from anytask._cli import main
-from anytask._store import default_root
 
 
-def test_cli_full_workflow_and_root_position(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _create_full(root: Path, monkeypatch: pytest.MonkeyPatch) -> int:
     monkeypatch.delenv("ANYTASK_PROJECT", raising=False)
     monkeypatch.setattr("sys.stdin", io.StringIO("body line 1\nbody line 2\n"))
-
-    # --root after subcommand
-    rc = main(
+    return main(
         [
             "create",
             "--root",
-            str(tmp_path),
+            str(root),
             "--title",
             "Write tests",
             "--overview",
@@ -40,7 +33,30 @@ def test_cli_full_workflow_and_root_position(
             "--json",
         ]
     )
-    assert rc == 0
+
+
+def _block(root: Path) -> int:
+    return main(
+        [
+            "update",
+            "t-1",
+            "--root",
+            str(root),
+            "--state",
+            "blocked",
+            "--ask",
+            "Ship now?",
+            "--json",
+        ]
+    )
+
+
+def test_cli_root_flag_before_or_after_subcommand(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _create_full(tmp_path, monkeypatch) == 0
     created = json.loads(capsys.readouterr().out)
     assert created["task_id"] == "t-1"
     assert created["old"] is None
@@ -49,40 +65,40 @@ def test_cli_full_workflow_and_root_position(
     assert created["new"]["projects"] == ["core"]
     assert created["new"]["overview"] == "Exercise the CLI end to end."
 
-    # --root before subcommand
-    rc = main(["--root", str(tmp_path), "list"])
-    assert rc == 0
+    assert main(["--root", str(tmp_path), "list"]) == 0
     out = capsys.readouterr().out.strip()
     assert out == "t-1  todo  Write tests  [core]  thread:slack:1  status: starting"
 
-    # Update to blocked notifies.
-    rc = main(
-        [
-            "update",
-            "t-1",
-            "--root",
-            str(tmp_path),
-            "--state",
-            "blocked",
-            "--ask",
-            "Ship now?",
-            "--json",
-        ]
-    )
-    assert rc == 0
+
+def test_cli_block_notifies_and_show_prints_text(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _create_full(tmp_path, monkeypatch) == 0
+    capsys.readouterr()
+
+    assert _block(tmp_path) == 0
     blocked = json.loads(capsys.readouterr().out)
     assert blocked["notify"] is True
     assert blocked["new"]["ask"] == "Ship now?"
 
-    # Show text format
-    rc = main(["show", "t-1", "--root", str(tmp_path)])
-    assert rc == 0
+    assert main(["show", "t-1", "--root", str(tmp_path)]) == 0
     shown = capsys.readouterr().out
     assert "ask: Ship now?" in shown
     assert "title: Write tests\noverview: Exercise the CLI end to end.\n" in shown
     assert "body line 1\nbody line 2\n" in shown
 
-    # Clear status/thread/projects and move to done (auto-clears ask).
+
+def test_cli_clear_flags_and_done_hidden_from_default_list(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _create_full(tmp_path, monkeypatch) == 0
+    assert _block(tmp_path) == 0
+    capsys.readouterr()
+
     rc = main(
         [
             "update",
@@ -105,13 +121,20 @@ def test_cli_full_workflow_and_root_position(
     assert done["new"]["thread_key"] is None
     assert done["new"]["projects"] == []
 
-    # Hidden from default list, visible with --all.
     assert main(["list", "--root", str(tmp_path), "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == []
     assert main(["list", "--root", str(tmp_path), "--all", "--json"]) == 0
     assert [t["id"] for t in json.loads(capsys.readouterr().out)] == ["t-1"]
 
-    # Delete emits TaskEvent JSON.
+
+def test_cli_delete_emits_task_event_json(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _create_full(tmp_path, monkeypatch) == 0
+    capsys.readouterr()
+
     assert main(["delete", "t-1", "--root", str(tmp_path), "--json"]) == 0
     deleted = json.loads(capsys.readouterr().out)
     assert deleted["task_id"] == "t-1"
@@ -222,8 +245,6 @@ def test_default_root_resolution(
     assert default_root() == Path(spaced_root)
 
     monkeypatch.setenv("ANYTASK_ROOT", "   ")
-    from anytask import ValidationError
-
     with pytest.raises(ValidationError, match="ANYTASK_ROOT"):
         default_root()
 
@@ -249,19 +270,17 @@ def test_cli_watch_exits_zero_on_keyboard_interrupt(
     )
     capsys.readouterr()
 
-    from anytask import _watch
-
-    original_poll = _watch.TaskWatcher.poll
+    original_poll = TaskWatcher.poll
     calls = 0
 
-    def _poll_once(self: _watch.TaskWatcher) -> list[TaskEvent]:
+    def _poll_once(self: TaskWatcher) -> list[TaskEvent]:
         nonlocal calls
         calls += 1
         if calls == 1:
             return original_poll(self)
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(_watch.TaskWatcher, "poll", _poll_once)
+    monkeypatch.setattr(TaskWatcher, "poll", _poll_once)
     rc = main(
         ["watch", "--root", str(tmp_path), "--emit-initial", "--interval", "0.01"]
     )
@@ -356,82 +375,70 @@ def test_cli_watch_rejects_huge_interval_before_scanning(
     assert "t-1.md" not in err
 
 
-def test_cli_rejects_oversized_fields_without_modifying_store(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
+def _create_titled(root: Path, title: str) -> int:
+    return main(
+        ["create", "--root", str(root), "--overview", "Overview.", "--title", title]
+    )
+
+
+def test_cli_rejects_oversized_title_without_creating_root(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     missing_root = tmp_path / "missing"
-    rc = main(
-        [
-            "create",
-            "--root",
-            str(missing_root),
-            "--overview",
-            "Overview.",
-            "--title",
-            "t" * 73,
-        ]
-    )
+    rc = _create_titled(missing_root, "t" * 73)
     assert rc == 1
     assert "title exceeds 60 characters (got 73). Raise the abstraction level" in (
         capsys.readouterr().err
     )
     assert not missing_root.exists()
 
-    assert (
-        main(
-            [
-                "create",
-                "--root",
-                str(tmp_path),
-                "--overview",
-                "Overview.",
-                "--title",
-                "t" * 72,
-            ]
-        )
-        == 0
-    )
+    rc = _create_titled(tmp_path, "t" * 72)
+    assert rc == 0
     assert capsys.readouterr().out.strip() == "t-1"
+
+
+@pytest.mark.parametrize(
+    ("flags", "stdin", "message"),
+    [
+        (
+            ["--overview", "o" * 481],
+            "",
+            "overview exceeds 400 characters (got 481). Raise the abstraction",
+        ),
+        (
+            ["--status", "s" * 181],
+            "",
+            "status exceeds 150 characters (got 181). Keep wording natural",
+        ),
+        (
+            ["--state", "blocked", "--ask", "a" * 181],
+            "",
+            "ask exceeds 150 characters (got 181). Keep wording natural",
+        ),
+        (
+            ["--body", "-"],
+            "b" * 6_001,
+            "body exceeds maximum length of 5000 characters (got 6001)",
+        ),
+    ],
+    ids=["overview", "status", "ask", "body"],
+)
+def test_cli_update_rejects_oversized_field_without_modifying_store(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    flags: list[str],
+    stdin: str,
+    message: str,
+) -> None:
+    rc = _create_titled(tmp_path, "t" * 72)
+    assert rc == 0
+    capsys.readouterr()
     before = (tmp_path / "t-1.md").read_text(encoding="utf-8")
 
-    rc = main(["update", "t-1", "--root", str(tmp_path), "--overview", "o" * 481])
-    assert rc == 1
-    assert "overview exceeds 400 characters (got 481). Raise the abstraction" in (
-        capsys.readouterr().err
-    )
-
-    rc = main(["update", "t-1", "--root", str(tmp_path), "--status", "s" * 181])
-    assert rc == 1
-    assert "status exceeds 150 characters (got 181). Keep wording natural" in (
-        capsys.readouterr().err
-    )
-
-    rc = main(
-        [
-            "update",
-            "t-1",
-            "--root",
-            str(tmp_path),
-            "--state",
-            "blocked",
-            "--ask",
-            "a" * 181,
-        ]
-    )
-    assert rc == 1
-    assert "ask exceeds 150 characters (got 181). Keep wording natural" in (
-        capsys.readouterr().err
-    )
-
-    monkeypatch.setattr("sys.stdin", io.StringIO("b" * 6_001))
-    rc = main(["update", "t-1", "--root", str(tmp_path), "--body", "-"])
-    assert rc == 1
-    assert "body exceeds maximum length of 5000 characters (got 6001)" in (
-        capsys.readouterr().err
-    )
-
+    monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
+    assert main(["update", "t-1", "--root", str(tmp_path), *flags]) == 1
+    assert message in capsys.readouterr().err
     assert (tmp_path / "t-1.md").read_text(encoding="utf-8") == before
 
 

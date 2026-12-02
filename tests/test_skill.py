@@ -7,10 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from anytask import _skill
+from anytask import ValidationError, _skill
 from anytask._cli import main
 from anytask._skill import LOCAL_END, LOCAL_START, render_skill
-from anytask._types import ValidationError
 
 TEMPLATE = f"# Skill\n\nIntro.\n\n{LOCAL_START}\nplaceholder\n{LOCAL_END}\n\nOutro.\n"
 
