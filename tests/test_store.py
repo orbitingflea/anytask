@@ -13,7 +13,7 @@ from anytask import (
     TaskNotFoundError,
     TaskStore,
     ValidationError,
-    _store,
+    _fs,
     should_notify,
 )
 
@@ -273,7 +273,7 @@ def test_rejects_fifo_and_socket_errors(
 def test_fallback_without_dir_fd_rejects_internal_and_dangling_symlinks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(_store, "_SUPPORTS_DIR_FD", False)
+    monkeypatch.setattr(_fs, "_SUPPORTS_DIR_FD", False)
     store = TaskStore(tmp_path)
     store.create(overview="Overview.", title="Real task")
     (tmp_path / "t-2.md").symlink_to(tmp_path / "t-1.md")
@@ -290,7 +290,7 @@ def test_write_temp_unlinks_when_os_close_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     real_close = os.close
-    with _store.open_root_dir(tmp_path, create=False) as pinned:
+    with _fs.open_root_dir(tmp_path, create=False) as pinned:
         assert pinned is not None
 
         def _failing_close(fd: int) -> None:
@@ -311,7 +311,7 @@ def test_write_temp_unlinks_when_os_close_fails(
 def test_list_handles_concurrent_root_removal_on_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(_store, "_SUPPORTS_DIR_FD", False)
+    monkeypatch.setattr(_fs, "_SUPPORTS_DIR_FD", False)
     store = TaskStore(tmp_path)
 
     def _vanished(_path: Any) -> list[str]:
@@ -333,7 +333,7 @@ def test_lone_surrogate_create_does_not_create_root(tmp_path: Path) -> None:
 
 def test_dir_fd_enabled_on_posix() -> None:
     if os.name == "posix" and hasattr(os, "O_DIRECTORY"):
-        assert _store._SUPPORTS_DIR_FD is True
+        assert _fs._SUPPORTS_DIR_FD is True
 
 
 def test_link_uses_follow_symlinks_false_and_rejects_symlink_source(
@@ -343,7 +343,7 @@ def test_link_uses_follow_symlinks_false_and_rejects_symlink_source(
     target.write_text("data", encoding="utf-8")
     (tmp_path / ".sym-tmp").symlink_to(target)
 
-    with _store.open_root_dir(tmp_path, create=False) as pinned:
+    with _fs.open_root_dir(tmp_path, create=False) as pinned:
         assert pinned is not None
         with pytest.raises(ValidationError, match="symlink"):
             pinned.link(".sym-tmp", "t-1.md")
@@ -366,7 +366,7 @@ def test_link_uses_follow_symlinks_false_and_rejects_symlink_source(
 def test_fallback_read_retries_concurrent_replace_and_rejects_in_root_symlink_swap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(_store, "_SUPPORTS_DIR_FD", False)
+    monkeypatch.setattr(_fs, "_SUPPORTS_DIR_FD", False)
     store = TaskStore(tmp_path)
     store.create(overview="Overview.", title="v1")
 
@@ -420,7 +420,7 @@ def test_write_temp_rejects_zero_byte_write_and_cleans_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(os, "write", lambda _fd, _buf: 0)
-    with _store.open_root_dir(tmp_path, create=False) as pinned:
+    with _fs.open_root_dir(tmp_path, create=False) as pinned:
         assert pinned is not None
         with pytest.raises(OSError, match="zero-byte write"):
             pinned.write_temp(b"abc")
