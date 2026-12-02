@@ -20,11 +20,16 @@ MAX_STATUS_CHARS = 150
 MAX_ASK_CHARS = 150
 MAX_BODY_CHARS = 5_000
 
-_HARD_TITLE_CHARS = 72
-_HARD_OVERVIEW_CHARS = 480
-_HARD_STATUS_CHARS = 180
-_HARD_ASK_CHARS = 180
-_HARD_BODY_CHARS = 6_000
+_LENGTH_LIMITS: tuple[tuple[str, int, int], ...] = tuple(
+    (field, limit, (limit * 6) // 5)
+    for field, limit in (
+        ("title", MAX_TITLE_CHARS),
+        ("overview", MAX_OVERVIEW_CHARS),
+        ("status", MAX_STATUS_CHARS),
+        ("ask", MAX_ASK_CHARS),
+        ("body", MAX_BODY_CHARS),
+    )
+)
 
 TASK_ID_RE: re.Pattern[str] = re.compile(r"^t-([1-9][0-9]*)$")
 _TIMESTAMP_RE: re.Pattern[str] = re.compile(
@@ -174,14 +179,8 @@ def validate_field_lengths(
     ask: str | None = None,
     body: str | None = None,
 ) -> None:
-    checks = (
-        ("title", title, MAX_TITLE_CHARS, _HARD_TITLE_CHARS),
-        ("overview", overview, MAX_OVERVIEW_CHARS, _HARD_OVERVIEW_CHARS),
-        ("status", status, MAX_STATUS_CHARS, _HARD_STATUS_CHARS),
-        ("ask", ask, MAX_ASK_CHARS, _HARD_ASK_CHARS),
-        ("body", body, MAX_BODY_CHARS, _HARD_BODY_CHARS),
-    )
-    for field, value, reported, hard in checks:
+    values = (title, overview, status, ask, body)
+    for (field, reported, hard), value in zip(_LENGTH_LIMITS, values, strict=True):
         if value is not None:
             _check_max_length(value, field, reported_limit=reported, hard_limit=hard)
 
