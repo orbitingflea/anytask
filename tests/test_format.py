@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
+from anytask import ValidationError
 from anytask._format import format_task, parse_task
-from anytask._types import ValidationError, make_task
+from anytask._types import make_task
 
 
 def test_round_trip_minimal_task() -> None:
@@ -282,6 +285,16 @@ def test_rejects_huge_task_id_as_validation_error() -> None:
         parse_task(raw, expected_id="t-1")
 
 
+def _frontmatter(*lines: str) -> str:
+    fields = "".join(f"{line}\n" for line in lines)
+    return (
+        f"---\nid: t-1\n{fields}"
+        "created_at: 2026-11-28T22:00:00Z\n"
+        "updated_at: 2026-11-28T22:00:00Z\n"
+        "---\n"
+    )
+
+
 @pytest.mark.parametrize(
     "bad_line",
     [
@@ -298,37 +311,11 @@ def test_rejects_non_ascii_ws_around_scalars_and_compact_projects(
     bad_line: str,
 ) -> None:
     if bad_line.startswith("ask:"):
-        raw = (
-            "---\n"
-            "id: t-1\n"
-            "title: ok\n"
-            "state: blocked\n"
-            f"{bad_line}\n"
-            "created_at: 2026-11-28T22:00:00Z\n"
-            "updated_at: 2026-11-28T22:00:00Z\n"
-            "---\n"
-        )
+        raw = _frontmatter("title: ok", "state: blocked", bad_line)
     elif bad_line.startswith("title:"):
-        raw = (
-            "---\n"
-            "id: t-1\n"
-            f"{bad_line}\n"
-            "state: todo\n"
-            "created_at: 2026-11-28T22:00:00Z\n"
-            "updated_at: 2026-11-28T22:00:00Z\n"
-            "---\n"
-        )
+        raw = _frontmatter(bad_line, "state: todo")
     else:
-        raw = (
-            "---\n"
-            "id: t-1\n"
-            "title: ok\n"
-            "state: todo\n"
-            f"{bad_line}\n"
-            "created_at: 2026-11-28T22:00:00Z\n"
-            "updated_at: 2026-11-28T22:00:00Z\n"
-            "---\n"
-        )
+        raw = _frontmatter("title: ok", "state: todo", bad_line)
     with pytest.raises(ValidationError):
         parse_task(raw, expected_id="t-1")
 
@@ -351,13 +338,13 @@ def test_rejects_trailing_bare_cr_on_eof_closing_delimiter() -> None:
     "bad_projects",
     [123, "alpha", b"alpha", bytearray(), memoryview(b""), {"alpha": 1}],
 )
-def test_rejects_invalid_projects_container_types(bad_projects: object) -> None:
+def test_rejects_invalid_projects_container_types(bad_projects: Any) -> None:
     with pytest.raises(ValidationError, match="sequence of strings"):
         make_task(
             task_id="t-1",
             title="ok",
             state="todo",
-            projects=bad_projects,  # type: ignore[arg-type]
+            projects=bad_projects,
             created_at="2026-11-28T22:00:00Z",
             updated_at="2026-11-28T22:00:00Z",
         )
