@@ -6,7 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from anytask._format import parse_task
-from anytask._store import open_root_dir
+from anytask._fs import open_root_dir
 from anytask._types import (
     AnytaskError,
     Task,
@@ -21,15 +21,13 @@ EventCallback = Callable[[TaskEvent], None]
 
 
 def validate_interval(interval: float) -> float:
-    if isinstance(interval, bool) or not isinstance(interval, (int, float)):
-        raise ValidationError(
-            f"interval must be finite, > 0, and <= {threading.TIMEOUT_MAX}: {interval!r}"
-        )
-    if isinstance(interval, float) and not math.isfinite(interval):
-        raise ValidationError(
-            f"interval must be finite, > 0, and <= {threading.TIMEOUT_MAX}: {interval!r}"
-        )
-    if interval <= 0 or interval > threading.TIMEOUT_MAX:
+    if (
+        isinstance(interval, bool)
+        or not isinstance(interval, (int, float))
+        or (isinstance(interval, float) and not math.isfinite(interval))
+        or interval <= 0
+        or interval > threading.TIMEOUT_MAX
+    ):
         raise ValidationError(
             f"interval must be finite, > 0, and <= {threading.TIMEOUT_MAX}: {interval!r}"
         )
@@ -60,16 +58,7 @@ class TaskWatcher:
         with open_root_dir(self._root, create=False) as pinned:
             if pinned is None:
                 return {}, set()
-            try:
-                names = pinned.list_task_names()
-            except FileNotFoundError:
-                return {}, set()
-            except NotADirectoryError as exc:
-                raise ValidationError(
-                    f"task root is not a directory: {self._root}"
-                ) from exc
-
-            for name in names:
+            for name in pinned.scan_task_names():
                 task_id = name[:-3]
                 path = self._root / name
                 try:
