@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from anytask import TaskEvent, TaskWatcher, ValidationError, default_root
+from anytask import TaskEvent, TaskStore, TaskWatcher, ValidationError, default_root
 from anytask._cli import main
 
 
@@ -478,3 +478,173 @@ def test_cli_show_legacy_task_omits_overview(
     )
     assert main(["show", "t-1", "--root", str(tmp_path)]) == 0
     assert "overview" not in capsys.readouterr().out
+
+
+def test_cli_watch_rollup_thread_initial_batch_and_updates(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for flags in (
+        ["--title", "Z done", "--state", "done", "--thread", "z"],
+        ["--title", "A prog", "--state", "in_progress", "--thread", "a"],
+        ["--title", "A blk", "--state", "blocked", "--ask", "Ok?", "--thread", "a"],
+        ["--title", "Unlinked", "--state", "todo"],
+    ):
+        assert (
+            main(["create", "--root", str(tmp_path), "--overview", "O.", *flags]) == 0
+        )
+    capsys.readouterr()
+
+    original_poll = TaskWatcher.poll_thread_rollup
+    calls = 0
+
+    def _scripted_poll(self: TaskWatcher) -> dict[str, str] | None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return original_poll(self)
+        if calls == 2:
+            (tmp_path / "t-1.md").write_text("corrupt", encoding="utf-8")
+            return original_poll(self)
+        if calls == 3:
+            (tmp_path / "t-1.md").unlink()
+            TaskStore(tmp_path).delete("t-3")
+            return original_poll(self)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(TaskWatcher, "poll_thread_rollup", _scripted_poll)
+    rc = main(
+        [
+            "watch",
+            "--root",
+            str(tmp_path),
+            "--rollup",
+            "thread",
+            "--require-root",
+            "--interval",
+            "0.01",
+        ]
+    )
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == [
+        '{"a": "blocked", "z": "done"}',
+        '{"a": "in_progress"}',
+    ]
+    assert "t-1.md" in captured.err
+
+
+def test_cli_watch_rollup_empty_existing_root_emits_empty_object(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_poll = TaskWatcher.poll_thread_rollup
+    calls = 0
+
+    def _poll_once(self: TaskWatcher) -> dict[str, str] | None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return original_poll(self)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(TaskWatcher, "poll_thread_rollup", _poll_once)
+    rc = main(
+        [
+            "watch",
+            "--root",
+            str(tmp_path),
+            "--rollup",
+            "thread",
+            "--require-root",
+            "--interval",
+            "0.01",
+        ]
+    )
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert captured.out == "{}\n"
+    assert captured.err == ""
+
+
+def test_cli_watch_require_root_failures_exit_nonzero_with_empty_stdout(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    missing = tmp_path / "missing"
+    for extra in (["--rollup", "thread"], []):
+        rc = main(["watch", "--root", str(missing), "--require-root", *extra])
+        assert rc == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "does not exist" in captured.err
+
+    not_a_dir = tmp_path / "plain.txt"
+    not_a_dir.write_text("hi", encoding="utf-8")
+    rc = main(
+        ["watch", "--root", str(not_a_dir), "--rollup", "thread", "--require-root"]
+    )
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "not a directory" in captured.err
+
+    bad_root = tmp_path / "bad_initial"
+    assert (
+        main(
+            [
+                "create",
+                "--root",
+                str(bad_root),
+                "--overview",
+                "O.",
+                "--title",
+                "Valid",
+                "--thread",
+                "th-1",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    (bad_root / "t-2.md").write_text("corrupt", encoding="utf-8")
+    rc = main(
+        ["watch", "--root", str(bad_root), "--rollup", "thread", "--require-root"]
+    )
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "t-2.md" in captured.err
+
+    vanishing = tmp_path / "vanishing"
+    vanishing.mkdir()
+    original_poll = TaskWatcher.poll_thread_rollup
+    calls = 0
+
+    def _vanish_on_second(self: TaskWatcher) -> dict[str, str] | None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            vanishing.rmdir()
+        return original_poll(self)
+
+    monkeypatch.setattr(TaskWatcher, "poll_thread_rollup", _vanish_on_second)
+    rc = main(
+        [
+            "watch",
+            "--root",
+            str(vanishing),
+            "--rollup",
+            "thread",
+            "--require-root",
+            "--interval",
+            "0.01",
+        ]
+    )
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert captured.out == "{}\n"
+    assert "does not exist" in captured.err

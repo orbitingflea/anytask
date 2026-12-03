@@ -19,7 +19,7 @@ from anytask._types import (
     TaskEvent,
     ValidationError,
 )
-from anytask._watch import watch_tasks
+from anytask._watch import watch_tasks, watch_thread_rollup
 
 
 def _read_body_arg(raw: str) -> str:
@@ -184,6 +184,16 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Emit existing tasks on startup.",
     )
+    watch_p.add_argument(
+        "--rollup",
+        choices=("thread",),
+        help="Emit full-snapshot JSON rollup maps at scan boundaries.",
+    )
+    watch_p.add_argument(
+        "--require-root",
+        action="store_true",
+        help="Fail if the root directory is missing or unreadable.",
+    )
 
     mcp_p = sub.add_parser(
         "state-mcp",
@@ -212,8 +222,8 @@ def _resolve_root(raw: str | None) -> Path:
     return Path(raw).expanduser()
 
 
-def _dump_json(payload: Any) -> str:
-    return json.dumps(payload, ensure_ascii=False)
+def _dump_json(payload: Any, *, sort_keys: bool = False) -> str:
+    return json.dumps(payload, ensure_ascii=False, sort_keys=sort_keys)
 
 
 _Events = list[TaskEvent]
@@ -307,6 +317,10 @@ def _emit_line(event: TaskEvent) -> None:
     print(_dump_json(event.to_dict()), flush=True)
 
 
+def _emit_rollup(rollup: dict[str, str]) -> None:
+    print(_dump_json(rollup, sort_keys=True), flush=True)
+
+
 def _report_error(path: Path, exc: Exception) -> None:
     print(f"anytask: {path.name}: {exc}", file=sys.stderr, flush=True)
 
@@ -314,13 +328,23 @@ def _report_error(path: Path, exc: Exception) -> None:
 def _cmd_watch(args: argparse.Namespace) -> None:
     root = _resolve_root(getattr(args, "root", None))
     try:
-        watch_tasks(
-            root,
-            _emit_line,
-            interval=args.interval,
-            emit_initial=args.emit_initial,
-            on_error=_report_error,
-        )
+        if args.rollup == "thread":
+            watch_thread_rollup(
+                root,
+                _emit_rollup,
+                interval=args.interval,
+                require_root=args.require_root,
+                on_error=_report_error,
+            )
+        else:
+            watch_tasks(
+                root,
+                _emit_line,
+                interval=args.interval,
+                emit_initial=args.emit_initial,
+                require_root=args.require_root,
+                on_error=_report_error,
+            )
     except KeyboardInterrupt:
         pass
 

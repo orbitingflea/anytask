@@ -5,7 +5,18 @@ from pathlib import Path
 
 import pytest
 
-from anytask import TaskEvent, TaskStore, TaskWatcher, ValidationError, watch_tasks
+from anytask import (
+    STATUS_PRIORITY,
+    AnytaskError,
+    Task,
+    TaskEvent,
+    TaskStore,
+    TaskWatcher,
+    ValidationError,
+    rollup_thread_statuses,
+    watch_tasks,
+    watch_thread_rollup,
+)
 
 
 def test_watcher_silent_seed_and_lifecycle_events(tmp_path: Path) -> None:
@@ -237,3 +248,192 @@ def test_watch_tasks_no_double_poll_and_respects_preset_stop(tmp_path: Path) -> 
     )
     assert stopper.waits == [60.0]
     assert len(errors) == 1
+
+
+def test_rollup_thread_statuses_priority_and_unlinked() -> None:
+    assert STATUS_PRIORITY == ("blocked", "in_progress", "todo", "done")
+    ts = "2026-11-28T22:00:00Z"
+    tasks = [
+        Task("t-1", "Done", "done", ts, ts, thread_key="th-done"),
+        Task("t-2", "Done 2", "done", ts, ts, thread_key="th-todo"),
+        Task("t-3", "Todo", "todo", ts, ts, thread_key="th-todo"),
+        Task("t-4", "Todo 2", "todo", ts, ts, thread_key="th-prog"),
+        Task("t-5", "Prog", "in_progress", ts, ts, thread_key="th-prog"),
+        Task("t-6", "Prog 2", "in_progress", ts, ts, thread_key="th-blk"),
+        Task("t-7", "Blk", "blocked", ts, ts, ask="Need ok?", thread_key="th-blk"),
+        Task("t-8", "Done after blk", "done", ts, ts, thread_key="th-blk"),
+        Task("t-9", "No thread", "blocked", ts, ts, ask="Ignored?", thread_key=None),
+        Task("t-10", "Empty thread", "in_progress", ts, ts, thread_key=""),
+    ]
+    rolled = rollup_thread_statuses(tasks)
+    assert rolled == {
+        "th-blk": "blocked",
+        "th-done": "done",
+        "th-prog": "in_progress",
+        "th-todo": "todo",
+    }
+    assert list(rolled.keys()) == sorted(rolled.keys())
+
+
+def test_poll_thread_rollup_batch_boundary_updates_and_deletions(
+    tmp_path: Path,
+) -> None:
+    store = TaskStore(tmp_path)
+    store.create(overview="O.", title="B todo", state="todo", thread_key="b")
+    store.create(overview="O.", title="B prog", state="in_progress", thread_key="b")
+    store.create(
+        overview="O.",
+        title="A blk",
+        state="blocked",
+        ask="Check?",
+        thread_key="a",
+    )
+    store.create(overview="O.", title="Unlinked", state="in_progress")
+
+    watcher = TaskWatcher(tmp_path, emit_initial=True, require_root=True)
+    first = watcher.poll_thread_rollup()
+    assert first == {"a": "blocked", "b": "in_progress"}
+    assert list(first.keys()) == ["a", "b"]
+    # Mutating caller copy does not corrupt internal state.
+    first["mutated"] = "done"
+
+    # Non-status edits produce no new rollup emission.
+    store.update("t-2", status="still working", body="extra notes")
+    assert watcher.poll_thread_rollup() is None
+
+    # Deleting t-3 removes thread "a".
+    store.delete("t-3")
+    assert watcher.poll_thread_rollup() == {"b": "in_progress"}
+
+    # Deleting t-2 downgrades thread "b" to "todo".
+    store.delete("t-2")
+    assert watcher.poll_thread_rollup() == {"b": "todo"}
+
+    # Deleting t-1 leaves only the unlinked task -> empty rollup map.
+    store.delete("t-1")
+    assert watcher.poll_thread_rollup() == {}
+    assert watcher.poll_thread_rollup() is None
+
+
+def test_poll_thread_rollup_errors_and_require_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing = tmp_path / "missing"
+    with pytest.raises(AnytaskError, match="does not exist"):
+        TaskWatcher(missing, require_root=True)
+    with pytest.raises(AnytaskError, match="does not exist"):
+        TaskWatcher(missing, emit_initial=True, require_root=True).poll_thread_rollup()
+
+    not_a_dir = tmp_path / "file.txt"
+    not_a_dir.write_text("hi", encoding="utf-8")
+    with pytest.raises(ValidationError, match="not a directory"):
+        TaskWatcher(
+            not_a_dir, emit_initial=True, require_root=True
+        ).poll_thread_rollup()
+
+    store_dir = tmp_path / "store"
+    store = TaskStore(store_dir)
+    store.create(overview="O.", title="Good", state="in_progress", thread_key="th-1")
+
+    # Unreadable/unscannable root fails loudly with AnytaskError.
+    def _deny_open(*_args: object, **_kwargs: object) -> object:
+        raise PermissionError("permission denied")
+
+    monkeypatch.setattr("anytask._watch.open_root_dir", _deny_open)
+    with pytest.raises(AnytaskError, match="cannot read task root"):
+        TaskWatcher(
+            store_dir, emit_initial=True, require_root=True
+        ).poll_thread_rollup()
+    monkeypatch.undo()
+
+    # Malformed task on initial scan under require_root fails loudly without on_error.
+    (store_dir / "t-2.md").write_text("corrupt", encoding="utf-8")
+    errors: list[tuple[Path, Exception]] = []
+    initial = TaskWatcher(
+        store_dir,
+        emit_initial=True,
+        require_root=True,
+        on_error=lambda p, e: errors.append((p, e)),
+    )
+    with pytest.raises(AnytaskError, match="t-2.md"):
+        initial.poll_thread_rollup()
+    assert errors == []
+
+    # Clean initial scan succeeds after corrupt file is removed.
+    (store_dir / "t-2.md").unlink()
+    watcher = TaskWatcher(
+        store_dir,
+        emit_initial=True,
+        require_root=True,
+        on_error=lambda p, e: errors.append((p, e)),
+    )
+    assert watcher.poll_thread_rollup() == {"th-1": "in_progress"}
+
+    # Later malformed file reports via on_error and does NOT emit partial/empty map.
+    (store_dir / "t-2.md").write_text("corrupt", encoding="utf-8")
+    assert watcher.poll_thread_rollup() is None
+    assert len(errors) == 1
+    assert errors[0][0] == store_dir / "t-2.md"
+
+    # Fixing the file resumes clean full-snapshot emission.
+    (store_dir / "t-2.md").unlink()
+    store.create(overview="O.", title="Fixed", state="todo", thread_key="th-2")
+    assert watcher.poll_thread_rollup() == {"th-1": "in_progress", "th-2": "todo"}
+
+    # Root disappearing on a later poll fails loudly under require_root.
+    for child in store_dir.iterdir():
+        child.unlink()
+    store_dir.rmdir()
+    with pytest.raises(AnytaskError, match="does not exist"):
+        watcher.poll_thread_rollup()
+
+
+def test_watch_thread_rollup_emits_initial_and_live_changes(tmp_path: Path) -> None:
+    with pytest.raises(ValidationError):
+        watch_thread_rollup(tmp_path, lambda _r: None, interval=0)
+
+    preset_stop = threading.Event()
+    preset_stop.set()
+    watch_thread_rollup(
+        tmp_path / "does-not-exist",
+        lambda _r: None,
+        require_root=True,
+        stop_event=preset_stop,
+    )
+
+    store = TaskStore(tmp_path)
+    store.create(overview="O.", title="One", state="todo", thread_key="th-1")
+    store.create(overview="O.", title="Two", state="in_progress", thread_key="th-2")
+
+    seen: list[dict[str, str]] = []
+    got_initial = threading.Event()
+    got_update = threading.Event()
+    stop = threading.Event()
+
+    def _on_rollup(rollup: dict[str, str]) -> None:
+        seen.append(rollup)
+        if len(seen) == 1:
+            got_initial.set()
+        elif len(seen) >= 2:
+            got_update.set()
+
+    thread = threading.Thread(
+        target=watch_thread_rollup,
+        args=(tmp_path, _on_rollup),
+        kwargs={"interval": 0.02, "require_root": True, "stop_event": stop},
+    )
+    thread.start()
+    try:
+        assert got_initial.wait(timeout=2.0)
+        assert seen == [{"th-1": "todo", "th-2": "in_progress"}]
+        store.update("t-1", state="blocked", ask="Need review?")
+        assert got_update.wait(timeout=2.0)
+    finally:
+        stop.set()
+        thread.join(timeout=2.0)
+
+    assert not thread.is_alive()
+    assert seen == [
+        {"th-1": "todo", "th-2": "in_progress"},
+        {"th-1": "blocked", "th-2": "in_progress"},
+    ]
