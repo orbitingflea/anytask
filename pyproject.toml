@@ -30,6 +30,7 @@ anytask = "src/anytask"
 "anytask._skills" = "skills/anytask"
 
 [tool.setuptools.package-data]
+"anytask" = ["helper_plugin.toml"]
 "anytask._skills" = ["SKILL.md"]
 
 [tool.pytest.ini_options]
