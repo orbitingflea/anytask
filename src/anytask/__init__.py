@@ -18,7 +18,13 @@ from anytask._types import (
     ValidationError,
     should_notify,
 )
-from anytask._watch import TaskWatcher, watch_tasks
+from anytask._watch import (
+    STATUS_PRIORITY,
+    TaskWatcher,
+    rollup_thread_statuses,
+    watch_tasks,
+    watch_thread_rollup,
+)
 
 __all__ = [
     "ENV_PROJECT",
@@ -29,6 +35,7 @@ __all__ = [
     "MAX_STATUS_CHARS",
     "MAX_TITLE_CHARS",
     "STATES",
+    "STATUS_PRIORITY",
     "AnytaskError",
     "Task",
     "TaskEvent",
@@ -38,6 +45,8 @@ __all__ = [
     "TaskWatcher",
     "ValidationError",
     "default_root",
+    "rollup_thread_statuses",
     "should_notify",
     "watch_tasks",
+    "watch_thread_rollup",
 ]

@@ -24,9 +24,7 @@ FILE_ALLOWED_NAMES: dict[str, frozenset[str]] = {
     "src/anytask/helper_plugin.py": frozenset({"anyhelper"}),
 }
 
-KNOWN_VIOLATIONS: dict[str, frozenset[str]] = {
-    "skills/anytask/SKILL.md": frozenset({"name:T3CODE_THREAD_ID", "name:anychat"}),
-}
+KNOWN_VIOLATIONS: dict[str, frozenset[str]] = {}
 
 SKIP_DIRS = frozenset(
     {
