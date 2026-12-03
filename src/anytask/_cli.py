@@ -164,6 +164,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--clear-projects", action="store_true", help="Clear all project labels."
     )
     update_p.add_argument("--body", help="Replacement body, or '-' for stdin.")
+    update_p.add_argument(
+        "--expected-updated-at",
+        help="Require the task's current updated_at to match before updating.",
+    )
     update_p.add_argument("--json", action="store_true", help="Emit JSON output.")
 
     delete_p = sub.add_parser("delete", help="Delete a task.")
@@ -292,7 +296,11 @@ def _cmd_update(args: argparse.Namespace, store: TaskStore, events: _Events) -> 
         kwargs["body"] = _read_body_arg(args.body)
     if not kwargs:
         raise ValidationError("update requires at least one field flag")
-    task = store.update(args.id, **kwargs)
+    task = store.update(
+        args.id,
+        expected_updated_at=args.expected_updated_at,
+        **kwargs,
+    )
     if args.json:
         print(_dump_json(events[-1].to_dict()))
     else:

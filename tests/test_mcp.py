@@ -110,6 +110,8 @@ def test_tools_list_exposes_only_scoped_tools(root: Path) -> None:
     assert sorted(update["properties"]) == [
         "ask",
         "clear_status",
+        "expected_thread_key",
+        "expected_updated_at",
         "state",
         "status",
         "task_id",
@@ -160,6 +162,21 @@ def test_update_task_state_round_trip(root: Path) -> None:
         ("update_task_state", {"task_id": "t-1", "clear_status": "true"}, "boolean"),
         ("update_task_state", {"task_id": "t-1", "clear_status": False}, "requires"),
         ("update_task_state", {"task_id": "t-1"}, "requires"),
+        (
+            "update_task_state",
+            {"task_id": "t-1", "expected_updated_at": "2026-01-01T00:00:00Z"},
+            "requires",
+        ),
+        (
+            "update_task_state",
+            {"task_id": "t-1", "state": "done", "expected_updated_at": 123},
+            "string",
+        ),
+        (
+            "update_task_state",
+            {"task_id": "t-1", "state": "done", "expected_thread_key": None},
+            "string",
+        ),
         ("update_task_state", {"state": "done"}, "task_id"),
         (
             "update_task_state",
@@ -313,3 +330,58 @@ def test_cli_state_mcp_ctrl_c_exits_zero(
     monkeypatch.setattr("anytask._cli.serve_state_mcp", fake_serve)
     assert main(["state-mcp", "--root", str(tmp_path)]) == 0
     assert seen == [tmp_path]
+
+
+def test_mcp_update_task_state_cas_and_thread_scope(tmp_path: Path) -> None:
+    store = TaskStore(tmp_path)
+    t1 = store.create(title="Scoped", overview="O.", thread_key="th-1")
+    t2 = store.create(title="Unscoped", overview="O.")
+
+    ev = _tool_ok(
+        tmp_path,
+        "update_task_state",
+        {
+            "task_id": t1.id,
+            "status": "step 1",
+            "expected_updated_at": t1.updated_at,
+            "expected_thread_key": "th-1",
+        },
+    )
+    assert ev["new"]["status"] == "step 1"
+    fresh_ts = ev["new"]["updated_at"]
+
+    err_ts = _tool_err(
+        tmp_path,
+        "update_task_state",
+        {
+            "task_id": t1.id,
+            "status": "stale",
+            "expected_updated_at": t1.updated_at,
+        },
+    )
+    assert t1.updated_at in err_ts and fresh_ts in err_ts
+    assert store.get(t1.id).status == "step 1"
+
+    err_thread = _tool_err(
+        tmp_path,
+        "update_task_state",
+        {
+            "task_id": t1.id,
+            "status": "wrong thread",
+            "expected_thread_key": "th-2",
+        },
+    )
+    assert "th-2" in err_thread and "th-1" in err_thread
+    assert store.get(t1.id).status == "step 1"
+
+    err_none = _tool_err(
+        tmp_path,
+        "update_task_state",
+        {
+            "task_id": t2.id,
+            "status": "wrong thread",
+            "expected_thread_key": "th-1",
+        },
+    )
+    assert "th-1" in err_none and "None" in err_none
+    assert store.get(t2.id).status is None

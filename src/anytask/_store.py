@@ -12,11 +12,13 @@ from anytask._fs import PinnedDir, open_root_dir
 from anytask._types import (
     ENV_ROOT,
     AnytaskError,
+    ConflictError,
     Task,
     TaskEvent,
     TaskNotFoundError,
     ValidationError,
     make_task,
+    next_updated_at,
     now_utc,
     should_notify,
     task_number,
@@ -90,6 +92,26 @@ class TaskStore:
             except FileNotFoundError as exc:
                 raise _not_found(checked_id) from exc
             yield pinned, parse_task(text, expected_id=checked_id)
+
+    @contextmanager
+    def _open_task_locked(
+        self, task_id: str
+    ) -> Generator[tuple[PinnedDir, Task], None, None]:
+        checked_id = validate_task_id(task_id)
+        target_name = f"{checked_id}.md"
+        with open_root_dir(self._root, create=False) as pinned:
+            if pinned is None:
+                raise _not_found(checked_id)
+            try:
+                pinned.ensure_regular_entry(target_name)
+            except FileNotFoundError as exc:
+                raise _not_found(checked_id) from exc
+            with pinned.lock_task(checked_id):
+                try:
+                    text = pinned.read_regular_text(target_name)
+                except FileNotFoundError as exc:
+                    raise _not_found(checked_id) from exc
+                yield pinned, parse_task(text, expected_id=checked_id)
 
     def get(self, task_id: str) -> Task:
         with self._open_task(task_id) as (_, task):
@@ -216,8 +238,35 @@ class TaskStore:
         thread_key: str | None | _UnsetType = _UNSET,
         status: str | None | _UnsetType = _UNSET,
         ask: str | None | _UnsetType = _UNSET,
+        expected_updated_at: str | None = None,
+        expected_thread_key: str | None = None,
     ) -> Task:
-        with self._open_task(task_id) as (pinned, old):
+        if expected_updated_at is not None:
+            validate_inline(expected_updated_at, "expected_updated_at")
+        checked_expected_thread = (
+            None
+            if expected_thread_key is None
+            else validate_inline(expected_thread_key, "expected_thread_key")
+        )
+        with self._open_task_locked(task_id) as (pinned, old):
+            if (
+                expected_updated_at is not None
+                and old.updated_at != expected_updated_at
+            ):
+                raise ConflictError(
+                    f"task {old.id} was modified concurrently: "
+                    f"expected updated_at {expected_updated_at!r}, "
+                    f"actual {old.updated_at!r}"
+                )
+            if (
+                checked_expected_thread is not None
+                and old.thread_key != checked_expected_thread
+            ):
+                raise ConflictError(
+                    f"task {old.id} thread_key mismatch: "
+                    f"expected {checked_expected_thread!r}, "
+                    f"actual {old.thread_key!r}"
+                )
             target_name = f"{old.id}.md"
             new_overview = (
                 old.overview
@@ -236,7 +285,7 @@ class TaskStore:
                 title=old.title if isinstance(title, _UnsetType) else title,
                 state=new_state,
                 created_at=old.created_at,
-                updated_at=now_utc(),
+                updated_at=next_updated_at(old.updated_at),
                 body=old.body if isinstance(body, _UnsetType) else body,
                 overview=new_overview,
                 projects=old.projects if isinstance(projects, _UnsetType) else projects,
@@ -271,7 +320,7 @@ class TaskStore:
         return updated
 
     def delete(self, task_id: str) -> Task:
-        with self._open_task(task_id) as (pinned, old):
+        with self._open_task_locked(task_id) as (pinned, old):
             target_name = f"{old.id}.md"
             try:
                 pinned.ensure_regular_entry(target_name)

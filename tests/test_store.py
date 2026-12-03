@@ -9,9 +9,11 @@ from typing import Any
 import pytest
 
 from anytask import (
+    ConflictError,
     TaskEvent,
     TaskNotFoundError,
     TaskStore,
+    TaskWatcher,
     ValidationError,
     _fs,
     should_notify,
@@ -457,3 +459,64 @@ def test_symlink_loop_root_and_ancestor_raise_validation_error(tmp_path: Path) -
             store.create(overview="Overview.", title="Loop")
         with pytest.raises(ValidationError, match="symlink loop"):
             store.list()
+
+
+def test_update_cas_and_thread_scope_checks(tmp_path: Path) -> None:
+    events: list[TaskEvent] = []
+    store = TaskStore(tmp_path, on_event=events.append)
+    created = store.create(overview="Overview.", title="Initial", thread_key="th-1")
+    unlinked = store.create(overview="Overview.", title="Unlinked")
+    events.clear()
+
+    updated = store.update(
+        created.id,
+        status="step 1",
+        expected_updated_at=created.updated_at,
+        expected_thread_key="th-1",
+    )
+    assert updated.status == "step 1"
+    assert updated.updated_at != created.updated_at
+    assert len(events) == 1
+
+    before_bytes = (tmp_path / f"{created.id}.md").read_bytes()
+    with pytest.raises(ConflictError) as stale_exc:
+        store.update(
+            created.id,
+            status="stale",
+            expected_updated_at=created.updated_at,
+        )
+    assert created.updated_at in str(stale_exc.value)
+    assert updated.updated_at in str(stale_exc.value)
+    assert (tmp_path / f"{created.id}.md").read_bytes() == before_bytes
+    assert len(events) == 1
+
+    with pytest.raises(ConflictError) as wrong_thread:
+        store.update(created.id, status="wrong", expected_thread_key="th-2")
+    assert "th-2" in str(wrong_thread.value)
+    assert "th-1" in str(wrong_thread.value)
+
+    with pytest.raises(ConflictError) as none_thread:
+        store.update(unlinked.id, status="wrong", expected_thread_key="th-1")
+    assert "th-1" in str(none_thread.value)
+    assert "None" in str(none_thread.value)
+    assert len(events) == 1
+
+
+def test_lock_files_ignored_by_store_list_and_watcher(tmp_path: Path) -> None:
+    store = TaskStore(tmp_path)
+    created = store.create(overview="Overview.", title="Tracked", thread_key="th-1")
+    watcher = TaskWatcher(tmp_path)
+    assert watcher.poll() == []
+
+    updated = store.update(created.id, status="active")
+    assert (tmp_path / f".{created.id}.lock").is_file()
+    (tmp_path / ".t-99.lock").write_bytes(b"")
+
+    assert [t.id for t in store.list()] == [created.id]
+    poll_events = watcher.poll()
+    assert len(poll_events) == 1
+    assert poll_events[0].new == updated
+    assert watcher.poll() == []
+
+    rollup_watcher = TaskWatcher(tmp_path, emit_initial=True, require_root=True)
+    assert rollup_watcher.poll_thread_rollup() == {"th-1": "todo"}

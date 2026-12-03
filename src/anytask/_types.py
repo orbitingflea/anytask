@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
 
 TaskState = Literal["todo", "in_progress", "blocked", "done"]
@@ -62,6 +62,10 @@ class ValidationError(AnytaskError):
 
 class TaskNotFoundError(AnytaskError):
     """Raised when a requested task ID does not exist."""
+
+
+class ConflictError(AnytaskError):
+    """Raised when a compare-and-swap or scope precondition fails."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,6 +254,15 @@ def timestamp_sort_key(value: str, field: str = "timestamp") -> int:
 
 def now_utc() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def next_updated_at(previous: str) -> str:
+    now = now_utc()
+    prev_dt = parse_timestamp(previous, "updated_at")
+    now_dt = parse_timestamp(now, "updated_at")
+    if now_dt <= prev_dt:
+        return (prev_dt + timedelta(microseconds=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return now
 
 
 def validate_ask_invariant(state: TaskState, ask: str | None) -> str | None:
