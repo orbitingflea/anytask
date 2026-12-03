@@ -648,3 +648,53 @@ def test_cli_watch_require_root_failures_exit_nonzero_with_empty_stdout(
     captured = capsys.readouterr()
     assert captured.out == "{}\n"
     assert "does not exist" in captured.err
+
+
+def test_cli_update_expected_updated_at(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = str(tmp_path)
+    assert (
+        main(["create", "--root", root, "--overview", "O.", "--title", "CAS", "--json"])
+        == 0
+    )
+    ts1 = json.loads(capsys.readouterr().out)["new"]["updated_at"]
+
+    assert main(["update", "t-1", "--root", root, "--expected-updated-at", ts1]) == 1
+    assert "at least one field flag" in capsys.readouterr().err
+
+    assert (
+        main(
+            [
+                "update",
+                "t-1",
+                "--root",
+                root,
+                "--status",
+                "fresh",
+                "--expected-updated-at",
+                ts1,
+                "--json",
+            ]
+        )
+        == 0
+    )
+    ts2 = json.loads(capsys.readouterr().out)["new"]["updated_at"]
+    before = (tmp_path / "t-1.md").read_text(encoding="utf-8")
+
+    rc = main(
+        [
+            "update",
+            "t-1",
+            "--root",
+            root,
+            "--status",
+            "stale",
+            "--expected-updated-at",
+            ts1,
+        ]
+    )
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert ts1 in err and ts2 in err
+    assert (tmp_path / "t-1.md").read_text(encoding="utf-8") == before

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+import fcntl
 import os
 import secrets
 import stat
@@ -257,6 +258,49 @@ class PinnedDir:
             os.fsync(self._dir_fd)
         except OSError:
             pass
+
+    @contextmanager
+    def lock_task(self, task_id: str) -> Generator[None, None, None]:
+        lock_name = f".{task_id}.lock"
+        flags = (
+            os.O_CREAT
+            | os.O_RDWR
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        try:
+            if self._dir_fd is not None:
+                fd = os.open(lock_name, flags, 0o600, dir_fd=self._dir_fd)
+            else:
+                fd = os.open(self._entry_path(lock_name), flags, 0o600)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise ValidationError(
+                    f"task lock file cannot be a symlink: {lock_name}"
+                ) from exc
+            if exc.errno in _NON_REGULAR_ERRNOS:
+                raise ValidationError(
+                    f"task lock path must be a regular file: {lock_name}"
+                ) from exc
+            raise
+
+        locked = False
+        try:
+            fst = os.fstat(fd)
+            if not stat.S_ISREG(fst.st_mode):
+                raise ValidationError(
+                    f"task lock path must be a regular file: {lock_name}"
+                )
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            locked = True
+            yield
+        finally:
+            try:
+                if locked:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
 
 
 @contextmanager

@@ -86,7 +86,15 @@ def _show_task(root: Path, arguments: _Json) -> Any:
 def _update_task_state(root: Path, arguments: _Json) -> Any:
     _check_args(
         arguments,
-        {"task_id": str, "state": str, "status": str, "clear_status": bool, "ask": str},
+        {
+            "task_id": str,
+            "state": str,
+            "status": str,
+            "clear_status": bool,
+            "ask": str,
+            "expected_updated_at": str,
+            "expected_thread_key": str,
+        },
         required=("task_id",),
     )
     kwargs: _Json = {
@@ -101,7 +109,12 @@ def _update_task_state(root: Path, arguments: _Json) -> Any:
             "update_task_state requires state, status, clear_status, or ask"
         )
     events: list[TaskEvent] = []
-    TaskStore(root, on_event=events.append).update(arguments["task_id"], **kwargs)
+    TaskStore(root, on_event=events.append).update(
+        arguments["task_id"],
+        expected_updated_at=arguments.get("expected_updated_at"),
+        expected_thread_key=arguments.get("expected_thread_key"),
+        **kwargs,
+    )
     return events[-1].to_dict()
 
 
@@ -138,6 +151,12 @@ _TOOLS: dict[str, tuple[str, _Json, _Handler]] = {
                     "description": "Clear status when true.",
                 },
                 "ask": _string("One-line ask (required when entering blocked)."),
+                "expected_updated_at": _string(
+                    "Require the task's current updated_at to match before updating."
+                ),
+                "expected_thread_key": _string(
+                    "Require the task's current thread_key to match before updating."
+                ),
             },
             required=("task_id",),
         ),
