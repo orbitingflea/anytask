@@ -1,8 +1,10 @@
-"""Protocol-only anyhelper plugin for background task-card housekeeping."""
+"""Protocol-only background helper plugin for task-card housekeeping."""
 
 from __future__ import annotations
 
-import re
+import json
+import math
+import subprocess
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from importlib.resources import files
@@ -10,11 +12,12 @@ from typing import Any, NamedTuple
 
 __all__ = ["PLUGIN", "handle", "preamble", "prompt"]
 
-_NUDGE_RE = re.compile(r'"nudge"\s*:\s*(null|"(\w+)")')
 _DEFAULT_LANGUAGE = "the user's language"
 _DEFAULT_COOLDOWN_S = 1800.0
+_MAX_WAKE_AFTER_S = 604800.0
 _MAX_ASSISTANT_MESSAGE_CHARS = 800
 _TAIL_WINDOW_LINES = 20
+_THREAD_KEY_TIMEOUT_S = 2.0
 
 _TEXT: dict[str, Any] = tomllib.loads(
     (files(__package__ or "anytask") / "helper_plugin.toml").read_text("utf-8")
@@ -33,6 +36,49 @@ class _Plugin(NamedTuple):
     prompt: Callable[[Any], str | None]
     handle: Callable[[Any, Any], Sequence[_Post]]
     mcp_tools: tuple[str, ...] = ()
+
+
+def _resolve_thread_key(options: Mapping[str, Any], thread_id: str) -> str:
+    raw_cmd = options.get("thread_key_cmd")
+    if (
+        isinstance(raw_cmd, (str, bytes, bytearray))
+        or not isinstance(raw_cmd, Sequence)
+        or not raw_cmd
+        or not all(isinstance(part, str) and part for part in raw_cmd)
+    ):
+        return ""
+    if any("{thread_id}" in part for part in raw_cmd) and not thread_id:
+        return ""
+    resolved_cmd = [part.replace("{thread_id}", thread_id) for part in raw_cmd]
+    try:
+        proc = subprocess.run(
+            resolved_cmd,
+            capture_output=True,
+            timeout=_THREAD_KEY_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    output = proc.stdout.decode("utf-8", errors="replace").strip()
+    if not output or "\n" in output or "\r" in output:
+        return ""
+    return output
+
+
+def _parse_nonneg_float(value: Any, *, max_value: float | None = None) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        result = float(value)
+    except OverflowError:
+        return None
+    if not math.isfinite(result) or result < 0.0:
+        return None
+    if max_value is not None and result > max_value:
+        return None
+    return result
 
 
 def preamble(ctx: Any) -> str:
@@ -57,9 +103,13 @@ def prompt(ctx: Any) -> str | None:
         max(1, cursor.last_seen_line + 1, cursor.total_lines - _TAIL_WINDOW_LINES),
         cursor.total_lines,
     )
+    raw_thread_id = ev.get("t3_thread_id")
+    t3_thread_id = raw_thread_id.strip() if isinstance(raw_thread_id, str) else ""
+    thread_key = _resolve_thread_key(ctx.options, t3_thread_id)
     fields = {
         "session_id": ev.get("session_id") or "",
-        "t3_thread_id": ev.get("t3_thread_id") or "",
+        "thread_key": thread_key,
+        "t3_thread_id": t3_thread_id,
         "cwd": ev.get("cwd") or "",
         "path": cursor.path,
         "total_lines": cursor.total_lines,
@@ -74,17 +124,29 @@ def prompt(ctx: Any) -> str | None:
 
 
 def handle(ctx: Any, record: Any) -> tuple[_Post, ...]:
-    hits = _NUDGE_RE.findall(record.reply or "")
-    code = hits[-1][1] if hits else ""
-    if not code:
+    reply = getattr(record, "reply", None)
+    if not isinstance(reply, str):
+        return ()
+    try:
+        parsed = json.loads(reply.strip())
+    except ValueError:
+        return ()
+    if not isinstance(parsed, dict):
+        return ()
+    code = parsed.get("nudge")
+    if not isinstance(code, str) or not code:
         return ()
     raw_nudges = ctx.options.get("nudges")
     custom_nudges = raw_nudges if isinstance(raw_nudges, Mapping) else {}
     text = custom_nudges[code] if code in custom_nudges else _TEXT["nudges"].get(code)
     if not isinstance(text, str) or not text:
         return ()
-    cooldown_s = ctx.options.get("nudge_cooldown_s", _DEFAULT_COOLDOWN_S)
-    return (_Post(text, code, cooldown_s, ctx.options.get("wake_after_s")),)
+    raw_cooldown = _parse_nonneg_float(ctx.options.get("nudge_cooldown_s"))
+    cooldown_s = _DEFAULT_COOLDOWN_S if raw_cooldown is None else raw_cooldown
+    wake_after_s = _parse_nonneg_float(
+        ctx.options.get("wake_after_s"), max_value=_MAX_WAKE_AFTER_S
+    )
+    return (_Post(text, code, cooldown_s, wake_after_s),)
 
 
 PLUGIN = _Plugin(preamble, prompt, handle, tuple(_TEXT["tools"]))

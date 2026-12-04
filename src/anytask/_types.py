@@ -36,6 +36,8 @@ _TIMESTAMP_RE: re.Pattern[str] = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$"
 )
 _UTC_EPOCH: datetime = datetime(1970, 1, 1, tzinfo=UTC)
+_MAX_UTC: datetime = datetime(9999, 12, 31, 23, 59, 59, 999999, tzinfo=UTC)
+_MAX_UTC_STR = "9999-12-31T23:59:59.999999Z"
 
 
 def _has_surrogate(text: str) -> bool:
@@ -65,7 +67,7 @@ class TaskNotFoundError(AnytaskError):
 
 
 class ConflictError(AnytaskError):
-    """Raised when a compare-and-swap or scope precondition fails."""
+    """Raised when a compare-and-swap precondition fails."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +83,7 @@ class Task:
     status: str | None = None
     ask: str | None = None
     overview: str | None = None
+    revision: int = 1
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -94,6 +97,7 @@ class Task:
             "ask": self.ask,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            "revision": self.revision,
             "body": self.body,
         }
 
@@ -261,8 +265,16 @@ def next_updated_at(previous: str) -> str:
     prev_dt = parse_timestamp(previous, "updated_at")
     now_dt = parse_timestamp(now, "updated_at")
     if now_dt <= prev_dt:
+        if prev_dt >= _MAX_UTC:
+            return _MAX_UTC_STR
         return (prev_dt + timedelta(microseconds=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     return now
+
+
+def validate_revision(value: int, field: str = "revision") -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValidationError(f"{field} must be a non-negative integer: {value!r}")
+    return value
 
 
 def validate_ask_invariant(state: TaskState, ask: str | None) -> str | None:
@@ -289,6 +301,7 @@ def make_task(
     thread_key: str | None = None,
     status: str | None = None,
     ask: str | None = None,
+    revision: int = 1,
 ) -> Task:
     checked_id = validate_task_id(task_id)
     checked_title = validate_inline(title, "title")
@@ -301,6 +314,7 @@ def make_task(
     checked_thread = validate_optional_inline(thread_key, "thread_key")
     checked_status = validate_optional_inline(status, "status")
     checked_ask = validate_ask_invariant(checked_state, ask)
+    checked_revision = validate_revision(revision)
     return Task(
         id=checked_id,
         title=checked_title,
@@ -313,4 +327,5 @@ def make_task(
         thread_key=checked_thread,
         status=checked_status,
         ask=checked_ask,
+        revision=checked_revision,
     )

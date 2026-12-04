@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import os
 import re
 import tomllib
 from collections.abc import Mapping
@@ -20,9 +21,6 @@ FORBIDDEN_IMPORTS = FAMILY - ALLOWED_IMPORTS
 FORBIDDEN_NAMES = (FAMILY - ALLOWED_NAMES) | frozenset({"T3CODE_THREAD_ID"})
 
 SHIPPED_DIRS = ("src", "skills", "plugins", "hooks")
-FILE_ALLOWED_NAMES: dict[str, frozenset[str]] = {
-    "src/anytask/helper_plugin.py": frozenset({"anyhelper"}),
-}
 
 KNOWN_VIOLATIONS: dict[str, frozenset[str]] = {}
 
@@ -35,20 +33,24 @@ SKIP_DIRS = frozenset(
         ".ruff_cache",
         ".venv",
         "__pycache__",
-        "build",
-        "dist",
+        "node_modules",
     }
 )
+ROOT_SKIP_DIRS = frozenset({"build", "dist", "tests"})
 
 _CANONICAL_NAMES = {name.lower(): name for name in FORBIDDEN_NAMES}
 _FORBIDDEN_NAME_RE = re.compile(
-    r"\b(" + "|".join(re.escape(name) for name in sorted(FORBIDDEN_NAMES)) + r")\b",
-    re.IGNORECASE,
+    r"(?<![A-Za-z0-9])("
+    + "|".join(re.escape(name) for name in sorted(FORBIDDEN_NAMES))
+    + r")(?![A-Za-z0-9])",
+    re.IGNORECASE | re.ASCII,
 )
 _PEP508_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 
 
 def _skipped(relative: Path) -> bool:
+    if relative.parts and relative.parts[0] in ROOT_SKIP_DIRS:
+        return True
     return any(
         part in SKIP_DIRS or part.endswith(".egg-info") for part in relative.parts
     )
@@ -60,12 +62,29 @@ def _iter_shipped_files(root: Path) -> list[Path]:
         base = root / dirname
         if not base.is_dir():
             continue
-        for path in base.rglob("*"):
-            if path.is_symlink() or not path.is_file():
+        seen_dirs: set[tuple[int, int]] = set()
+        for dirpath, dirnames, filenames in os.walk(base, followlinks=True):
+            current_dir = Path(dirpath)
+            try:
+                st = current_dir.stat()
+            except OSError:
+                dirnames[:] = []
                 continue
-            if _skipped(path.relative_to(root)):
+            key = (st.st_dev, st.st_ino)
+            if key in seen_dirs:
+                dirnames[:] = []
                 continue
-            files.append(path)
+            seen_dirs.add(key)
+
+            rel_dir = current_dir.relative_to(root)
+            dirnames[:] = sorted(
+                name for name in dirnames if not _skipped(rel_dir / name)
+            )
+            for name in sorted(filenames):
+                path = current_dir / name
+                if _skipped(path.relative_to(root)) or not path.is_file():
+                    continue
+                files.append(path)
     return sorted(files)
 
 
@@ -83,8 +102,54 @@ def _string_arg(call: ast.Call, pos: int, kw_name: str) -> str | None:
     return None
 
 
+def _propagate_aliases(
+    nodes: list[ast.AST],
+    importlib_names: set[str],
+    import_module_names: set[str],
+    builtins_names: set[str],
+    dunder_import_names: set[str],
+) -> None:
+    buckets = (
+        importlib_names,
+        import_module_names,
+        builtins_names,
+        dunder_import_names,
+    )
+    changed = True
+    while changed:
+        changed = False
+        for node in nodes:
+            if isinstance(node, ast.Assign):
+                targets, value = node.targets, node.value
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                targets, value = [node.target], node.value
+            else:
+                continue
+            names = [t.id for t in targets if isinstance(t, ast.Name)]
+            if not names:
+                continue
+            if isinstance(value, ast.Name):
+                for bucket in buckets:
+                    if value.id in bucket:
+                        for name in names:
+                            if name not in bucket:
+                                bucket.add(name)
+                                changed = True
+            elif isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name):
+                if value.attr == "import_module" and value.value.id in importlib_names:
+                    for name in names:
+                        if name not in import_module_names:
+                            import_module_names.add(name)
+                            changed = True
+                elif value.attr == "__import__" and value.value.id in builtins_names:
+                    for name in names:
+                        if name not in dunder_import_names:
+                            dunder_import_names.add(name)
+                            changed = True
+
+
 def _forbidden_imports_in_python(path: Path) -> set[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    tree = ast.parse(path.read_bytes(), filename=str(path))
     nodes = list(ast.walk(tree))
     found: set[str] = set()
 
@@ -115,6 +180,14 @@ def _forbidden_imports_in_python(path: Path) -> set[str]:
                 for alias in node.names:
                     if alias.name == "__import__":
                         dunder_import_names.add(alias.asname or "__import__")
+
+    _propagate_aliases(
+        nodes,
+        importlib_names,
+        import_module_names,
+        builtins_names,
+        dunder_import_names,
+    )
 
     for node in nodes:
         if not isinstance(node, ast.Call):
@@ -181,17 +254,15 @@ def _forbidden_pyproject_deps(root: Path) -> set[str]:
     return found
 
 
-def _forbidden_names_in_text(path: Path, rel_path: str) -> set[str]:
+def _forbidden_names_in_text(path: Path) -> set[str]:
     raw = path.read_bytes()
     if b"\0" in raw[:8192]:
         return set()
     text = raw.decode("utf-8", errors="replace")
-    allowed = FILE_ALLOWED_NAMES.get(rel_path, frozenset())
     found: set[str] = set()
     for match in _FORBIDDEN_NAME_RE.finditer(text):
         token = _CANONICAL_NAMES[match.group(1).lower()]
-        if token not in allowed:
-            found.add(f"name:{token}")
+        found.add(f"name:{token}")
     return found
 
 
@@ -204,8 +275,8 @@ def collect_violations(root: Path) -> dict[str, frozenset[str]]:
 
     for path in _iter_shipped_files(root):
         rel = path.relative_to(root).as_posix()
-        hits = _forbidden_names_in_text(path, rel)
-        if path.suffix == ".py" and rel.startswith("src/"):
+        hits = _forbidden_names_in_text(path)
+        if path.suffix == ".py":
             hits |= _forbidden_imports_in_python(path)
         if hits:
             found.setdefault(rel, set()).update(hits)
@@ -249,7 +320,7 @@ def test_repo_respects_layering_boundaries() -> None:
     assert_layering(REPO_ROOT, KNOWN_VIOLATIONS)
 
 
-def test_rejects_static_and_dynamic_family_imports(tmp_path: Path) -> None:
+def test_rejects_static_aliased_dynamic_and_non_utf8_imports(tmp_path: Path) -> None:
     src = tmp_path / "src" / "anytask"
     src.mkdir(parents=True)
 
@@ -257,10 +328,18 @@ def test_rejects_static_and_dynamic_family_imports(tmp_path: Path) -> None:
         "import anychat\nfrom anyhelper.plugin import x\n", encoding="utf-8"
     )
     (src / "dyn_imp.py").write_text(
-        "import importlib\n"
-        'importlib.import_module("anyagent.cli")\n'
-        '__import__("anymemory")\n',
+        "import importlib as il\n"
+        "from importlib import import_module as im\n"
+        "loader = il.import_module\n"
+        'loader(name="anyagent.cli")\n'
+        'im(".sub", "anymemory")\n'
+        'im(name=".sub", package="anyreview")\n'
+        "raw_imp = __import__\n"
+        'raw_imp("anychat")\n',
         encoding="utf-8",
+    )
+    (src / "latin1_imp.py").write_bytes(
+        b"# -*- coding: latin-1 -*-\n# caf\xe9\nimport anyhelper\n"
     )
 
     with pytest.raises(AssertionError) as exc_info:
@@ -273,6 +352,8 @@ def test_rejects_static_and_dynamic_family_imports(tmp_path: Path) -> None:
     assert "src/anytask/dyn_imp.py" in msg
     assert "import:anyagent" in msg
     assert "import:anymemory" in msg
+    assert "import:anyreview" in msg
+    assert "src/anytask/latin1_imp.py" in msg
 
 
 def test_rejects_forbidden_pyproject_dependencies(tmp_path: Path) -> None:
@@ -291,17 +372,22 @@ def test_rejects_forbidden_pyproject_dependencies(tmp_path: Path) -> None:
     assert "dep:anyreview" in msg
 
 
-def test_rejects_forbidden_names_and_allows_helper_plugin_prose(tmp_path: Path) -> None:
+def test_rejects_forbidden_names_underscore_unicode_and_plugin_prose(
+    tmp_path: Path,
+) -> None:
     skill = tmp_path / "skills" / "anytask"
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text(
-        "Use anychat or T3CODE_THREAD_ID here.\n", encoding="utf-8"
+        "Use foo_anychat_bar, 使用anymemory工具, or MY_T3CODE_THREAD_ID.\n"
+        "Allowed: anytask and t3_thread_id.\n",
+        encoding="utf-8",
     )
 
     src = tmp_path / "src" / "anytask"
     src.mkdir(parents=True)
-    plugin = src / "helper_plugin.py"
-    plugin.write_text('"""Protocol plugin for anyhelper."""\n', encoding="utf-8")
+    (src / "helper_plugin.py").write_text(
+        '"""Protocol plugin for anyhelper."""\n', encoding="utf-8"
+    )
 
     with pytest.raises(AssertionError) as exc_info:
         assert_layering(tmp_path, {})
@@ -309,12 +395,55 @@ def test_rejects_forbidden_names_and_allows_helper_plugin_prose(tmp_path: Path) 
     msg = str(exc_info.value)
     assert "skills/anytask/SKILL.md" in msg
     assert "name:anychat" in msg
+    assert "name:anymemory" in msg
     assert "name:T3CODE_THREAD_ID" in msg
-    assert "helper_plugin.py" not in msg
+    assert "src/anytask/helper_plugin.py" in msg
+    assert "name:anyhelper" in msg
 
-    plugin.write_text("import anyhelper\n", encoding="utf-8")
-    with pytest.raises(AssertionError, match="import:anyhelper"):
-        assert_layering(tmp_path, {})
+
+def test_follows_symlinks_and_scopes_root_only_skips(tmp_path: Path) -> None:
+    src = tmp_path / "src" / "anytask"
+    src.mkdir(parents=True)
+
+    outside_file = tmp_path / "ext_mod.py"
+    outside_file.write_text("import anychat\n", encoding="utf-8")
+    (src / "linked.py").symlink_to(outside_file)
+
+    outside_dir = tmp_path / "ext_dir"
+    outside_dir.mkdir()
+    (outside_dir / "nested.py").write_text("import anyreview\n", encoding="utf-8")
+    (src / "linked_dir").symlink_to(outside_dir)
+    (src / "loop").symlink_to(src)
+
+    for nested_name in ("build", "dist", "tests"):
+        nested = src / nested_name
+        nested.mkdir()
+        (nested / "leak.py").write_text("x = 'anyagent'\n", encoding="utf-8")
+
+    for skipped in ("__pycache__", "anytask.egg-info", "node_modules", ".venv"):
+        d = src / skipped
+        d.mkdir()
+        (d / "ignored.py").write_text("import anyhelper\n", encoding="utf-8")
+
+    for root_skip in ("build", "dist", "tests"):
+        d = tmp_path / root_skip
+        d.mkdir()
+        (d / "ignored.py").write_text("import anyhelper\n", encoding="utf-8")
+
+    actual = collect_violations(tmp_path)
+    assert "src/anytask/linked.py" in actual
+    assert "import:anychat" in actual["src/anytask/linked.py"]
+    assert "src/anytask/linked_dir/nested.py" in actual
+    assert "import:anyreview" in actual["src/anytask/linked_dir/nested.py"]
+    assert "src/anytask/build/leak.py" in actual
+    assert "src/anytask/dist/leak.py" in actual
+    assert "src/anytask/tests/leak.py" in actual
+    for rel in actual:
+        assert "__pycache__" not in rel
+        assert ".egg-info" not in rel
+        assert "node_modules" not in rel
+        assert ".venv" not in rel
+        assert not rel.startswith(("build/", "dist/", "tests/"))
 
 
 def test_rejects_stale_known_violations(tmp_path: Path) -> None:

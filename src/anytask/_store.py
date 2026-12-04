@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import builtins
 import os
+import re
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
@@ -11,6 +12,7 @@ from anytask._format import format_task, parse_task
 from anytask._fs import PinnedDir, open_root_dir
 from anytask._types import (
     ENV_ROOT,
+    TASK_ID_RE,
     AnytaskError,
     ConflictError,
     Task,
@@ -25,6 +27,7 @@ from anytask._types import (
     timestamp_sort_key,
     validate_field_lengths,
     validate_inline,
+    validate_revision,
     validate_state,
     validate_task_id,
 )
@@ -37,7 +40,48 @@ class _UnsetType:
 
 
 _UNSET = _UnsetType()
-_MAX_CREATE_ATTEMPTS = 10_000
+_NEXT_ID_NAME = ".next-id"
+_NEXT_ID_RE: re.Pattern[str] = re.compile(r"^[1-9][0-9]*\Z")
+
+
+def _highest_seen_id(pinned: PinnedDir) -> int:
+    highest = 0
+    for name in pinned.list_entries():
+        if name.endswith(".md") and TASK_ID_RE.fullmatch(name[:-3]) is not None:
+            highest = max(highest, task_number(name[:-3]))
+        elif (
+            name.startswith(".")
+            and name.endswith(".lock")
+            and TASK_ID_RE.fullmatch(name[1:-5]) is not None
+        ):
+            highest = max(highest, task_number(name[1:-5]))
+    return highest
+
+
+def _read_next_id(pinned: PinnedDir) -> int | None:
+    try:
+        raw = pinned.read_regular_text(_NEXT_ID_NAME)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise AnytaskError(f"cannot read {_NEXT_ID_NAME}: {exc}") from exc
+    stripped = raw.removesuffix("\n")
+    if _NEXT_ID_RE.fullmatch(stripped) is None:
+        raise ValidationError(f"invalid {_NEXT_ID_NAME} counter: {raw!r}")
+    try:
+        return int(stripped)
+    except ValueError as exc:
+        raise ValidationError(f"invalid {_NEXT_ID_NAME} counter: {raw!r}") from exc
+
+
+def _write_next_id(pinned: PinnedDir, next_id: int) -> None:
+    tmp_name = pinned.write_temp(f"{next_id}\n".encode("ascii"))
+    try:
+        pinned.replace(tmp_name, _NEXT_ID_NAME)
+    except BaseException:
+        pinned.unlink_quiet(tmp_name)
+        raise
+    pinned.fsync(strict=True)
 
 
 def _not_found(task_id: str) -> TaskNotFoundError:
@@ -102,11 +146,7 @@ class TaskStore:
         with open_root_dir(self._root, create=False) as pinned:
             if pinned is None:
                 raise _not_found(checked_id)
-            try:
-                pinned.ensure_regular_entry(target_name)
-            except FileNotFoundError as exc:
-                raise _not_found(checked_id) from exc
-            with pinned.lock_task(checked_id):
+            with pinned.lock_root():
                 try:
                     text = pinned.read_regular_text(target_name)
                 except FileNotFoundError as exc:
@@ -187,6 +227,7 @@ class TaskStore:
             thread_key=thread_key,
             status=status,
             ask=ask,
+            revision=1,
         )
         validate_field_lengths(
             title=template.title,
@@ -195,34 +236,27 @@ class TaskStore:
             ask=template.ask,
             body=template.body,
         )
-        created: Task | None = None
         with open_root_dir(self._root, create=True) as pinned:
             assert pinned is not None
-            highest = 0
-            for name in pinned.list_task_names():
-                highest = max(highest, task_number(name[:-3]))
-            next_num = highest + 1
+            with pinned.lock_root():
+                counter_val = _read_next_id(pinned)
+                max_seen = _highest_seen_id(pinned)
+                next_num = max(counter_val or 1, max_seen + 1)
+                _write_next_id(pinned, next_num + 1)
 
-            for offset in range(_MAX_CREATE_ATTEMPTS):
-                candidate_id = f"t-{next_num + offset}"
+                candidate_id = f"t-{next_num}"
                 task = replace(template, id=candidate_id)
                 target_name = f"{candidate_id}.md"
                 tmp_name = pinned.write_temp(format_task(task).encode("utf-8"))
                 try:
                     pinned.link(tmp_name, target_name)
-                except FileExistsError:
-                    pinned.unlink_quiet(tmp_name)
-                    continue
                 except BaseException:
                     pinned.unlink_quiet(tmp_name)
                     raise
                 pinned.unlink_quiet(tmp_name)
                 pinned.fsync()
                 created = task
-                break
 
-        if created is None:
-            raise AnytaskError("failed to allocate unique task id after retries")
         self._emit(created.id, None, created)
         return created
 
@@ -238,34 +272,16 @@ class TaskStore:
         thread_key: str | None | _UnsetType = _UNSET,
         status: str | None | _UnsetType = _UNSET,
         ask: str | None | _UnsetType = _UNSET,
-        expected_updated_at: str | None = None,
-        expected_thread_key: str | None = None,
+        expected_revision: int | None = None,
     ) -> Task:
-        if expected_updated_at is not None:
-            validate_inline(expected_updated_at, "expected_updated_at")
-        checked_expected_thread = (
-            None
-            if expected_thread_key is None
-            else validate_inline(expected_thread_key, "expected_thread_key")
-        )
+        if expected_revision is not None:
+            validate_revision(expected_revision, "expected_revision")
         with self._open_task_locked(task_id) as (pinned, old):
-            if (
-                expected_updated_at is not None
-                and old.updated_at != expected_updated_at
-            ):
+            if expected_revision is not None and old.revision != expected_revision:
                 raise ConflictError(
                     f"task {old.id} was modified concurrently: "
-                    f"expected updated_at {expected_updated_at!r}, "
-                    f"actual {old.updated_at!r}"
-                )
-            if (
-                checked_expected_thread is not None
-                and old.thread_key != checked_expected_thread
-            ):
-                raise ConflictError(
-                    f"task {old.id} thread_key mismatch: "
-                    f"expected {checked_expected_thread!r}, "
-                    f"actual {old.thread_key!r}"
+                    f"expected revision {expected_revision}, "
+                    f"actual {old.revision}"
                 )
             target_name = f"{old.id}.md"
             new_overview = (
@@ -294,6 +310,7 @@ class TaskStore:
                 ),
                 status=old.status if isinstance(status, _UnsetType) else status,
                 ask=new_ask,
+                revision=old.revision + 1,
             )
             validate_field_lengths(
                 title=None if isinstance(title, _UnsetType) else updated.title,
@@ -322,6 +339,10 @@ class TaskStore:
     def delete(self, task_id: str) -> Task:
         with self._open_task_locked(task_id) as (pinned, old):
             target_name = f"{old.id}.md"
+            counter_val = _read_next_id(pinned)
+            max_seen = _highest_seen_id(pinned)
+            next_id = max(counter_val or 1, max_seen + 1, task_number(old.id) + 1)
+            _write_next_id(pinned, next_id)
             try:
                 pinned.ensure_regular_entry(target_name)
                 pinned.unlink(target_name)

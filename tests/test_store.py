@@ -461,20 +461,20 @@ def test_symlink_loop_root_and_ancestor_raise_validation_error(tmp_path: Path) -
             store.list()
 
 
-def test_update_cas_and_thread_scope_checks(tmp_path: Path) -> None:
+def test_update_cas_revision_checks(tmp_path: Path) -> None:
     events: list[TaskEvent] = []
     store = TaskStore(tmp_path, on_event=events.append)
     created = store.create(overview="Overview.", title="Initial", thread_key="th-1")
-    unlinked = store.create(overview="Overview.", title="Unlinked")
+    assert created.revision == 1
     events.clear()
 
     updated = store.update(
         created.id,
         status="step 1",
-        expected_updated_at=created.updated_at,
-        expected_thread_key="th-1",
+        expected_revision=created.revision,
     )
     assert updated.status == "step 1"
+    assert updated.revision == 2
     assert updated.updated_at != created.updated_at
     assert len(events) == 1
 
@@ -483,33 +483,25 @@ def test_update_cas_and_thread_scope_checks(tmp_path: Path) -> None:
         store.update(
             created.id,
             status="stale",
-            expected_updated_at=created.updated_at,
+            expected_revision=created.revision,
         )
-    assert created.updated_at in str(stale_exc.value)
-    assert updated.updated_at in str(stale_exc.value)
+    assert "1" in str(stale_exc.value)
+    assert "2" in str(stale_exc.value)
     assert (tmp_path / f"{created.id}.md").read_bytes() == before_bytes
     assert len(events) == 1
 
-    with pytest.raises(ConflictError) as wrong_thread:
-        store.update(created.id, status="wrong", expected_thread_key="th-2")
-    assert "th-2" in str(wrong_thread.value)
-    assert "th-1" in str(wrong_thread.value)
 
-    with pytest.raises(ConflictError) as none_thread:
-        store.update(unlinked.id, status="wrong", expected_thread_key="th-1")
-    assert "th-1" in str(none_thread.value)
-    assert "None" in str(none_thread.value)
-    assert len(events) == 1
-
-
-def test_lock_files_ignored_by_store_list_and_watcher(tmp_path: Path) -> None:
+def test_lock_and_counter_files_ignored_by_store_list_and_watcher(
+    tmp_path: Path,
+) -> None:
     store = TaskStore(tmp_path)
     created = store.create(overview="Overview.", title="Tracked", thread_key="th-1")
     watcher = TaskWatcher(tmp_path)
     assert watcher.poll() == []
 
     updated = store.update(created.id, status="active")
-    assert (tmp_path / f".{created.id}.lock").is_file()
+    assert (tmp_path / ".anytask.lock").is_file()
+    assert (tmp_path / ".next-id").is_file()
     (tmp_path / ".t-99.lock").write_bytes(b"")
 
     assert [t.id for t in store.list()] == [created.id]
