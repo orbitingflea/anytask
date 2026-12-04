@@ -17,6 +17,7 @@ _ALLOWED_KEYS: frozenset[str] = frozenset(
         "ask",
         "created_at",
         "updated_at",
+        "revision",
     }
 )
 _REQUIRED_KEYS: frozenset[str] = frozenset(
@@ -25,6 +26,7 @@ _REQUIRED_KEYS: frozenset[str] = frozenset(
 _KEY_RE: re.Pattern[str] = re.compile(r"^([a-z][a-z0-9_]*):(.*)$")
 _LIST_ITEM_RE: re.Pattern[str] = re.compile(r"^ +- +(.+)$")
 _SAFE_BARE_RE: re.Pattern[str] = re.compile(r"^[A-Za-z][A-Za-z0-9._/-]*$")
+_REVISION_RE: re.Pattern[str] = re.compile(r"^(?:0|[1-9][0-9]*)\Z")
 _YAML_NULLS: frozenset[str] = frozenset({"null", "Null", "NULL", "~"})
 _YAML_RESERVED: frozenset[str] = _YAML_NULLS | frozenset(
     {"true", "True", "TRUE", "false", "False", "FALSE"}
@@ -69,6 +71,22 @@ def _parse_scalar(raw: str, field: str) -> str:
     return trimmed
 
 
+_MAX_SAFE_REVISION = (1 << 63) - 1
+
+
+def _parse_revision(raw: str) -> int:
+    trimmed = raw.strip(" ")
+    if _REVISION_RE.fullmatch(trimmed) is None:
+        raise ValidationError(f"invalid revision: {raw!r}")
+    try:
+        value = int(trimmed)
+    except ValueError as exc:
+        raise ValidationError(f"invalid revision: {raw!r}") from exc
+    if value > _MAX_SAFE_REVISION:
+        raise ValidationError(f"invalid revision: {raw!r}")
+    return value
+
+
 def format_task(task: Task) -> str:
     lines = [
         "---",
@@ -90,6 +108,7 @@ def format_task(task: Task) -> str:
         lines.append(f"ask: {_dump_scalar(task.ask)}")
     lines.append(f"created_at: {_dump_scalar(task.created_at)}")
     lines.append(f"updated_at: {_dump_scalar(task.updated_at)}")
+    lines.append(f"revision: {task.revision}")
     lines.append("---")
     return "\n".join(lines) + "\n" + task.body
 
@@ -128,6 +147,7 @@ def parse_task(text: str, *, expected_id: str | None = None) -> Task:
     header_lines, body = _split_frontmatter(text)
     scalars: dict[str, str] = {}
     projects: list[str] | None = None
+    revision: int | None = None
     in_projects = False
 
     for line in header_lines:
@@ -151,7 +171,11 @@ def parse_task(text: str, *, expected_id: str | None = None) -> Task:
         key, raw_value = key_match.group(1), key_match.group(2)
         if key not in _ALLOWED_KEYS:
             raise ValidationError(f"unknown frontmatter key: {key!r}")
-        if key in scalars or (key == "projects" and projects is not None):
+        if (
+            key in scalars
+            or (key == "projects" and projects is not None)
+            or (key == "revision" and revision is not None)
+        ):
             raise ValidationError(f"duplicate frontmatter key: {key!r}")
 
         if raw_value and raw_value[0] != " ":
@@ -168,6 +192,8 @@ def parse_task(text: str, *, expected_id: str | None = None) -> Task:
                 raise ValidationError(
                     "projects must be '[]' or an indented YAML block list"
                 )
+        elif key == "revision":
+            revision = _parse_revision(raw_value)
         else:
             scalars[key] = _parse_scalar(raw_value, key)
 
@@ -190,6 +216,7 @@ def parse_task(text: str, *, expected_id: str | None = None) -> Task:
         thread_key=scalars.get("thread_key"),
         status=scalars.get("status"),
         ask=scalars.get("ask"),
+        revision=0 if revision is None else revision,
     )
     if expected_id is not None and task.id != expected_id:
         raise ValidationError(

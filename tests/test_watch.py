@@ -206,7 +206,8 @@ def test_watcher_handles_huge_id_and_dangling_root_symlink(tmp_path: Path) -> No
     assert len(errors) == 1
     assert isinstance(errors[0][1], ValidationError)
 
-    (root / "t-1.md").unlink()
+    for child in root.iterdir():
+        child.unlink()
     root.rmdir()
     root.symlink_to(tmp_path / "missing-target")
     with pytest.raises(ValidationError, match="dangling symlink"):
@@ -437,3 +438,115 @@ def test_watch_thread_rollup_emits_initial_and_live_changes(tmp_path: Path) -> N
         {"th-1": "todo", "th-2": "in_progress"},
         {"th-1": "blocked", "th-2": "in_progress"},
     ]
+
+
+def test_watcher_poll_and_rollup_keep_separate_baselines(tmp_path: Path) -> None:
+    store = TaskStore(tmp_path)
+    store.create(overview="O.", title="One", state="todo", thread_key="th-1")
+
+    watcher = TaskWatcher(tmp_path, require_root=True)
+    assert watcher.poll_thread_rollup() == {"th-1": "todo"}
+    assert watcher.poll() == []
+
+    store.update("t-1", state="in_progress")
+    assert watcher.poll_thread_rollup() == {"th-1": "in_progress"}
+    events = watcher.poll()
+    assert len(events) == 1
+    assert events[0].task_id == "t-1"
+    assert events[0].new is not None and events[0].new.state == "in_progress"
+
+
+@pytest.mark.parametrize("use_dir_fd", [True, False])
+def test_watcher_require_root_detects_mid_scan_removal_and_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_dir_fd: bool
+) -> None:
+    from anytask import _fs
+
+    if not use_dir_fd:
+        monkeypatch.setattr(_fs, "_SUPPORTS_DIR_FD", False)
+
+    # Case 1: root removed mid-scan.
+    root_rm = tmp_path / "rm_root"
+    store_rm = TaskStore(root_rm)
+    store_rm.create(overview="O.", title="Vanish", state="todo", thread_key="th-1")
+    watcher_rm = TaskWatcher(root_rm, emit_initial=True, require_root=True)
+    real_list = _fs.PinnedDir.list_task_names
+    triggered = False
+
+    def _remove_during_list(self: _fs.PinnedDir) -> list[str]:
+        nonlocal triggered
+        names = real_list(self)
+        if not triggered and self._root == root_rm:
+            triggered = True
+            for child in root_rm.iterdir():
+                child.unlink()
+            root_rm.rmdir()
+        return names
+
+    monkeypatch.setattr(_fs.PinnedDir, "list_task_names", _remove_during_list)
+    with pytest.raises(AnytaskError):
+        watcher_rm.poll_thread_rollup()
+    monkeypatch.setattr(_fs.PinnedDir, "list_task_names", real_list)
+
+    # Case 2: root renamed and replaced with an empty directory mid-scan.
+    root_swap = tmp_path / "swap_root"
+    store_swap = TaskStore(root_swap)
+    store_swap.create(overview="O.", title="Swap", state="todo", thread_key="th-1")
+    watcher_swap = TaskWatcher(root_swap, emit_initial=True, require_root=True)
+    swapped = False
+
+    def _swap_during_list(self: _fs.PinnedDir) -> list[str]:
+        nonlocal swapped
+        names = real_list(self)
+        if not swapped and self._root == root_swap:
+            swapped = True
+            root_swap.rename(tmp_path / "swap_old")
+            root_swap.mkdir()
+        return names
+
+    monkeypatch.setattr(_fs.PinnedDir, "list_task_names", _swap_during_list)
+    with pytest.raises(AnytaskError, match="replaced"):
+        watcher_swap.poll_thread_rollup()
+
+
+def test_cli_watch_emits_ascii_json_for_unicode(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from anytask._cli import main
+
+    store = TaskStore(tmp_path)
+    store.create(overview="概述。", title="中文任务", thread_key="频道:1")
+
+    orig_poll = TaskWatcher.poll
+    calls = 0
+
+    def _once(self: TaskWatcher) -> list[TaskEvent]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return orig_poll(self)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(TaskWatcher, "poll", _once)
+    assert main(["watch", "--root", str(tmp_path), "--emit-initial"]) == 0
+    out_ev = capsys.readouterr().out.strip()
+    assert out_ev.isascii()
+    assert "\\u4e2d\\u6587" in out_ev
+
+    orig_rollup = TaskWatcher.poll_thread_rollup
+    rcalls = 0
+
+    def _once_rollup(self: TaskWatcher) -> dict[str, str] | None:
+        nonlocal rcalls
+        rcalls += 1
+        if rcalls == 1:
+            return orig_rollup(self)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(TaskWatcher, "poll_thread_rollup", _once_rollup)
+    assert main(["watch", "--root", str(tmp_path), "--rollup", "thread"]) == 0
+    out_roll = capsys.readouterr().out.strip()
+    assert out_roll.isascii()
+    assert "\\u9891\\u9053:1" in out_roll

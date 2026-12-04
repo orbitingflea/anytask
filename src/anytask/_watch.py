@@ -65,7 +65,8 @@ class TaskWatcher:
         self._root = Path(root).expanduser()
         self._require_root = require_root
         self._on_error = on_error
-        self._snapshot: dict[str, tuple[str, Task]] = {}
+        self._event_snapshot: dict[str, tuple[str, Task]] = {}
+        self._rollup_cache: dict[str, tuple[str, Task]] = {}
         self._last_rollup: dict[str, str] | None = None
         if not emit_initial:
             self.poll()
@@ -76,6 +77,7 @@ class TaskWatcher:
 
     def _scan(
         self,
+        cache: dict[str, tuple[str, Task]],
     ) -> tuple[dict[str, tuple[str, Task]], list[tuple[str, Path, Exception]]]:
         current: dict[str, tuple[str, Task]] = {}
         errors: list[tuple[str, Path, Exception]] = []
@@ -103,7 +105,7 @@ class TaskWatcher:
                     path = self._root / name
                     try:
                         raw = pinned.read_regular_text(name)
-                        previous = self._snapshot.get(task_id)
+                        previous = cache.get(task_id)
                         if previous is not None and previous[0] == raw:
                             current[task_id] = previous
                         else:
@@ -115,6 +117,8 @@ class TaskWatcher:
                         continue
                     except (AnytaskError, OSError) as exc:
                         errors.append((task_id, path, exc))
+                if self._require_root:
+                    pinned.verify_root_identity()
         except OSError as exc:
             if self._require_root:
                 raise AnytaskError(
@@ -125,7 +129,7 @@ class TaskWatcher:
         return current, errors
 
     def poll(self) -> list[TaskEvent]:
-        current, errors = self._scan()
+        current, errors = self._scan(self._event_snapshot)
         failed: set[str] = set()
         for task_id, path, exc in errors:
             failed.add(task_id)
@@ -134,7 +138,7 @@ class TaskWatcher:
         events: list[TaskEvent] = []
         next_snapshot: dict[str, tuple[str, Task]] = dict(current)
 
-        for task_id, entry in self._snapshot.items():
+        for task_id, entry in self._event_snapshot.items():
             if task_id in failed:
                 next_snapshot[task_id] = entry
             elif task_id not in current:
@@ -148,7 +152,7 @@ class TaskWatcher:
                 )
 
         for task_id, (_, new_task) in current.items():
-            previous = self._snapshot.get(task_id)
+            previous = self._event_snapshot.get(task_id)
             if previous is None:
                 events.append(
                     TaskEvent(
@@ -168,12 +172,12 @@ class TaskWatcher:
                     )
                 )
 
-        self._snapshot = next_snapshot
+        self._event_snapshot = next_snapshot
         events.sort(key=lambda e: task_number(e.task_id))
         return events
 
     def poll_thread_rollup(self) -> dict[str, str] | None:
-        current, errors = self._scan()
+        current, errors = self._scan(self._rollup_cache)
         if errors:
             if self._last_rollup is None and self._require_root:
                 _, path, exc = errors[0]
@@ -182,7 +186,7 @@ class TaskWatcher:
                 if self._on_error is not None:
                     self._on_error(path, exc)
             return None
-        self._snapshot = current
+        self._rollup_cache = current
         rollup = rollup_thread_statuses(task for _, task in current.values())
         if self._last_rollup is None or rollup != self._last_rollup:
             self._last_rollup = rollup

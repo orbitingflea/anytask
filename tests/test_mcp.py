@@ -63,22 +63,33 @@ def root(tmp_path: Path) -> Path:
 
 
 def test_initialize_negotiates_protocol_version(root: Path) -> None:
-    replies = _rpc(
+    (r1,) = _rpc(
         root,
         _req("initialize", 1, params={"protocolVersion": "2024-11-05"}),
-        _req("initialize", 2, params={"protocolVersion": "1999-01-01"}),
-        _req("initialize", 3),
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
     )
-    assert [r["result"]["protocolVersion"] for r in replies] == [
+    (r2,) = _rpc(root, _req("initialize", 2, params={"protocolVersion": "1999-01-01"}))
+    (r3,) = _rpc(root, _req("initialize", 3))
+    assert [r["result"]["protocolVersion"] for r in (r1, r2, r3)] == [
         "2024-11-05",
         "2025-06-18",
         "2025-06-18",
     ]
-    info = replies[0]["result"]
+    info = r1["result"]
     assert info["capabilities"] == {"tools": {}}
     assert info["serverInfo"]["name"] == "anytask-state"
     assert isinstance(info["serverInfo"]["version"], str)
+
+    # A second initialize in the same session is rejected as Invalid Request.
+    dup = _rpc(
+        root,
+        _req("initialize", 1, params={"protocolVersion": "2025-06-18"}),
+        _req("initialize", 2, params={"protocolVersion": "2024-11-05"}),
+        [_req("ping", 3)],
+    )
+    assert dup[0]["result"]["protocolVersion"] == "2025-06-18"
+    assert dup[1]["error"]["code"] == -32600
+    assert dup[2]["error"]["code"] == -32600
 
 
 def test_ping_and_params_validation(root: Path) -> None:
@@ -106,12 +117,11 @@ def test_tools_list_exposes_only_scoped_tools(root: Path) -> None:
     for tool in tools.values():
         assert tool["inputSchema"]["additionalProperties"] is False
     update = tools["update_task_state"]["inputSchema"]
-    assert update["required"] == ["task_id"]
+    assert update["required"] == ["task_id", "expected_revision"]
     assert sorted(update["properties"]) == [
         "ask",
         "clear_status",
-        "expected_thread_key",
-        "expected_updated_at",
+        "expected_revision",
         "state",
         "status",
         "task_id",
@@ -132,60 +142,135 @@ def test_list_and_show_tasks(root: Path) -> None:
 
 def test_update_task_state_round_trip(root: Path) -> None:
     event = _tool_ok(
-        root, "update_task_state", {"task_id": "t-1", "state": "blocked", "ask": "Go?"}
+        root,
+        "update_task_state",
+        {"task_id": "t-1", "expected_revision": 1, "state": "blocked", "ask": "Go?"},
     )
     assert set(event) == {"task_id", "old", "new", "notify"}
     assert event["notify"] is True
     assert event["new"]["state"] == "blocked"
     assert event["new"]["ask"] == "Go?"
-    event = _tool_ok(root, "update_task_state", {"task_id": "t-1", "state": "todo"})
-    assert event["new"]["ask"] is None
+    assert event["new"]["revision"] == 2
     event = _tool_ok(
         root,
         "update_task_state",
-        {"task_id": "t-1", "status": "x", "clear_status": False},
+        {"task_id": "t-1", "expected_revision": 2, "state": "todo"},
+    )
+    assert event["new"]["ask"] is None
+    assert event["new"]["revision"] == 3
+    event = _tool_ok(
+        root,
+        "update_task_state",
+        {
+            "task_id": "t-1",
+            "expected_revision": 3,
+            "status": "x",
+            "clear_status": False,
+        },
     )
     assert event["new"]["status"] == "x"
+    assert event["new"]["revision"] == 4
     event = _tool_ok(
-        root, "update_task_state", {"task_id": "t-1", "clear_status": True}
+        root,
+        "update_task_state",
+        {"task_id": "t-1", "expected_revision": 4, "clear_status": True},
     )
     assert event["new"]["status"] is None
+    assert event["new"]["revision"] == 5
     assert TaskStore(root).get("t-1").status is None
 
 
 @pytest.mark.parametrize(
     ("name", "arguments", "fragment"),
     [
-        ("update_task_state", {"task_id": "t-1", "title": "x"}, "title"),
-        ("update_task_state", {"task_id": "t-1", "body": "x", "projects": []}, "body"),
-        ("update_task_state", {"task_id": "t-1", "ask": None}, "ask"),
-        ("update_task_state", {"task_id": "t-1", "clear_status": "true"}, "boolean"),
-        ("update_task_state", {"task_id": "t-1", "clear_status": False}, "requires"),
-        ("update_task_state", {"task_id": "t-1"}, "requires"),
         (
             "update_task_state",
-            {"task_id": "t-1", "expected_updated_at": "2026-01-01T00:00:00Z"},
+            {"task_id": "t-1", "expected_revision": 1, "title": "x"},
+            "title",
+        ),
+        (
+            "update_task_state",
+            {"task_id": "t-1", "expected_revision": 1, "body": "x", "projects": []},
+            "body",
+        ),
+        (
+            "update_task_state",
+            {"task_id": "t-1", "expected_revision": 1, "ask": None},
+            "ask",
+        ),
+        (
+            "update_task_state",
+            {"task_id": "t-1", "expected_revision": 1, "clear_status": "true"},
+            "boolean",
+        ),
+        (
+            "update_task_state",
+            {"task_id": "t-1", "expected_revision": 1, "clear_status": False},
             "requires",
         ),
+        ("update_task_state", {"task_id": "t-1", "expected_revision": 1}, "requires"),
+        ("update_task_state", {"task_id": "t-1", "state": "done"}, "expected_revision"),
         (
             "update_task_state",
-            {"task_id": "t-1", "state": "done", "expected_updated_at": 123},
-            "string",
+            {"task_id": "t-1", "expected_revision": True, "state": "done"},
+            "integer",
         ),
         (
             "update_task_state",
-            {"task_id": "t-1", "state": "done", "expected_thread_key": None},
-            "string",
+            {"task_id": "t-1", "expected_revision": "1", "state": "done"},
+            "integer",
         ),
-        ("update_task_state", {"state": "done"}, "task_id"),
         (
             "update_task_state",
-            {"task_id": "t-1", "status": "x", "clear_status": True},
+            {"task_id": "t-1", "expected_revision": -1, "state": "done"},
+            "non-negative integer",
+        ),
+        (
+            "update_task_state",
+            {
+                "task_id": "t-1",
+                "expected_revision": 1,
+                "expected_updated_at": "2026-01-01T00:00:00Z",
+                "state": "done",
+            },
+            "expected_updated_at",
+        ),
+        (
+            "update_task_state",
+            {
+                "task_id": "t-1",
+                "expected_revision": 1,
+                "expected_thread_key": "th-1",
+                "state": "done",
+            },
+            "expected_thread_key",
+        ),
+        ("update_task_state", {"expected_revision": 1, "state": "done"}, "task_id"),
+        (
+            "update_task_state",
+            {
+                "task_id": "t-1",
+                "expected_revision": 1,
+                "status": "x",
+                "clear_status": True,
+            },
             "clear_status",
         ),
-        ("update_task_state", {"task_id": "t-1", "state": "blocked"}, "ask"),
-        ("update_task_state", {"task_id": "t-1", "ask": "Go?"}, "ask"),
-        ("update_task_state", {"task_id": "t-9", "state": "done"}, "not found"),
+        (
+            "update_task_state",
+            {"task_id": "t-1", "expected_revision": 1, "state": "blocked"},
+            "ask",
+        ),
+        (
+            "update_task_state",
+            {"task_id": "t-1", "expected_revision": 1, "ask": "Go?"},
+            "ask",
+        ),
+        (
+            "update_task_state",
+            {"task_id": "t-9", "expected_revision": 1, "state": "done"},
+            "not found",
+        ),
         ("list_tasks", {"include_done": 1}, "boolean"),
         ("list_tasks", {"state": None}, "state"),
         ("list_tasks", {"state": "nope"}, "invalid state"),
@@ -219,16 +304,21 @@ def test_tools_call_envelope(root: Path) -> None:
     assert _call(root, "list_tasks")["result"]["isError"] is False
 
 
-def test_framing_and_invalid_requests(root: Path) -> None:
+def test_framing_and_invalid_requests(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     data = b"\n".join(
         [
             b"   ",
             b"{not json",
-            b"[" * 20000 + b"]" * 20000,
             b'{"jsonrpc":"2.0","id":1,"method":"ping"}\xff',
+            b'{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":NaN}}',
+            b'{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":Infinity}}',
+            b'{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":-Infinity}}',
             b"[]",
             b'{"id":2,"method":"ping"}',
             b'{"jsonrpc":"2.0","id":true,"method":"ping"}',
+            b'{"jsonrpc":"2.0","id":null,"method":"ping"}',
             b'{"jsonrpc":"2.0","id":"a","method":3}',
             b"5",
             b'{"jsonrpc":"2.0","method":"ping"}',
@@ -240,19 +330,34 @@ def test_framing_and_invalid_requests(root: Path) -> None:
         (None, -32700),
         (None, -32700),
         (None, -32700),
+        (None, -32700),
+        (None, -32700),
         (None, -32600),
         (2, -32600),
+        (None, -32600),
         (None, -32600),
         ("a", -32600),
         (None, -32600),
     ]
+
+    def _raise_recursion(*_args: Any, **_kwargs: Any) -> Any:
+        raise RecursionError("deeply nested")
+
+    out = io.BytesIO()
+    monkeypatch.setattr("anytask._mcp.json.loads", _raise_recursion)
+    serve_state_mcp(root, stdin=io.BytesIO(b"{}\n"), stdout=out)
+    monkeypatch.undo()
+    (rec_reply,) = [
+        json.loads(line) for line in out.getvalue().decode("utf-8").splitlines()
+    ]
+    assert (rec_reply["id"], rec_reply["error"]["code"]) == (None, -32700)
     before = TaskStore(root).get("t-1")
     note_call = {
         "jsonrpc": "2.0",
         "method": "tools/call",
         "params": {
             "name": "update_task_state",
-            "arguments": {"task_id": "t-1", "state": "done"},
+            "arguments": {"task_id": "t-1", "expected_revision": 1, "state": "done"},
         },
     }
     assert _rpc(root, note_call) == []
@@ -260,26 +365,53 @@ def test_framing_and_invalid_requests(root: Path) -> None:
 
 
 def test_batches(root: Path) -> None:
-    (batch,) = _rpc(
+    # Batches are rejected before initialize and on 2025-06-18.
+    (pre_init,) = _rpc(root, [_req("ping", 1)])
+    assert pre_init["error"]["code"] == -32600
+
+    init_new, rejected_batch = _rpc(
         root,
+        _req("initialize", 0, params={"protocolVersion": "2025-06-18"}),
+        [_req("ping", 1)],
+    )
+    assert init_new["result"]["protocolVersion"] == "2025-06-18"
+    assert rejected_batch["error"]["code"] == -32600
+
+    # Negotiating 2025-03-26 enables batches, while batched initialize is rejected.
+    init_ok, batch = _rpc(
+        root,
+        _req("initialize", 0, params={"protocolVersion": "2025-03-26"}),
         [
             _req("ping", 1),
             {"jsonrpc": "2.0", "method": "notifications/initialized"},
             7,
             _req("nope", "x"),
+            _req("initialize", 2, params={"protocolVersion": "2024-11-05"}),
         ],
     )
+    assert init_ok["result"]["protocolVersion"] == "2025-03-26"
     assert batch[0] == {"jsonrpc": "2.0", "id": 1, "result": {}}
     assert batch[1]["error"]["code"] == -32600
     assert batch[2]["id"] == "x" and batch[2]["error"]["code"] == -32601
+    assert batch[3]["id"] == 2 and batch[3]["error"]["code"] == -32600
+
     note = {"jsonrpc": "2.0", "method": "ping"}
-    assert _rpc(root, [note, note]) == []
+    replies = _rpc(
+        root,
+        _req("initialize", 0, params={"protocolVersion": "2024-11-05"}),
+        [note, note],
+    )
+    assert len(replies) == 1
 
 
 def test_unicode_and_surrogate_output(root: Path) -> None:
     (reply,) = _run_raw(root, b'{"jsonrpc":"2.0","id":"\\ud800","method":"ping"}\n')
     assert reply["id"] == "\ud800"
-    event = _tool_ok(root, "update_task_state", {"task_id": "t-1", "status": "进行中"})
+    event = _tool_ok(
+        root,
+        "update_task_state",
+        {"task_id": "t-1", "expected_revision": 1, "status": "进行中"},
+    )
     assert event["new"]["status"] == "进行中"
 
 
@@ -299,7 +431,11 @@ def test_cli_state_mcp_end_to_end(root: Path, before: bool) -> None:
         "tools/call",
         params={
             "name": "update_task_state",
-            "arguments": {"task_id": "t-1", "status": "进行中"},
+            "arguments": {
+                "task_id": "t-1",
+                "expected_revision": 1,
+                "status": "进行中",
+            },
         },
     )
     env = _cli_env()
@@ -332,56 +468,44 @@ def test_cli_state_mcp_ctrl_c_exits_zero(
     assert seen == [tmp_path]
 
 
-def test_mcp_update_task_state_cas_and_thread_scope(tmp_path: Path) -> None:
+def test_mcp_update_task_state_cas_revision(tmp_path: Path) -> None:
     store = TaskStore(tmp_path)
     t1 = store.create(title="Scoped", overview="O.", thread_key="th-1")
-    t2 = store.create(title="Unscoped", overview="O.")
+    (tmp_path / "t-2.md").write_text(
+        "---\nid: t-2\ntitle: Legacy\nstate: todo\n"
+        "created_at: 2026-11-28T22:00:00Z\nupdated_at: 2026-11-28T22:00:00Z\n---\n",
+        encoding="utf-8",
+    )
 
     ev = _tool_ok(
         tmp_path,
         "update_task_state",
         {
             "task_id": t1.id,
+            "expected_revision": t1.revision,
             "status": "step 1",
-            "expected_updated_at": t1.updated_at,
-            "expected_thread_key": "th-1",
         },
     )
     assert ev["new"]["status"] == "step 1"
-    fresh_ts = ev["new"]["updated_at"]
+    assert ev["new"]["revision"] == 2
 
-    err_ts = _tool_err(
+    err_rev = _tool_err(
         tmp_path,
         "update_task_state",
         {
             "task_id": t1.id,
+            "expected_revision": 1,
             "status": "stale",
-            "expected_updated_at": t1.updated_at,
         },
     )
-    assert t1.updated_at in err_ts and fresh_ts in err_ts
+    assert "1" in err_rev and "2" in err_rev
     assert store.get(t1.id).status == "step 1"
 
-    err_thread = _tool_err(
+    # Legacy card without revision starts at 0 and upgrades cleanly.
+    ev_legacy = _tool_ok(
         tmp_path,
         "update_task_state",
-        {
-            "task_id": t1.id,
-            "status": "wrong thread",
-            "expected_thread_key": "th-2",
-        },
+        {"task_id": "t-2", "expected_revision": 0, "status": "migrated"},
     )
-    assert "th-2" in err_thread and "th-1" in err_thread
-    assert store.get(t1.id).status == "step 1"
-
-    err_none = _tool_err(
-        tmp_path,
-        "update_task_state",
-        {
-            "task_id": t2.id,
-            "status": "wrong thread",
-            "expected_thread_key": "th-1",
-        },
-    )
-    assert "th-1" in err_none and "None" in err_none
-    assert store.get(t2.id).status is None
+    assert ev_legacy["new"]["revision"] == 1
+    assert store.get("t-2").revision == 1

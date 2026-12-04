@@ -409,3 +409,49 @@ def test_parse_rejects_blank_or_multiline_overview() -> None:
         parse_task(base.format('overview: "  "'), expected_id="t-7")
     with pytest.raises(ValidationError):
         parse_task(base.format('overview: "a\\nb"'), expected_id="t-7")
+
+
+def test_revision_round_trip_legacy_default_and_validation() -> None:
+    legacy = (
+        "---\n"
+        "id: t-8\n"
+        "title: Legacy\n"
+        "state: todo\n"
+        "created_at: 2026-11-28T22:00:00Z\n"
+        "updated_at: 2026-11-28T22:00:00Z\n"
+        "---\n"
+    )
+    parsed_legacy = parse_task(legacy, expected_id="t-8")
+    assert parsed_legacy.revision == 0
+    assert parsed_legacy.to_dict()["revision"] == 0
+    assert "revision: 0\n" in format_task(parsed_legacy)
+    assert parse_task(format_task(parsed_legacy), expected_id="t-8") == parsed_legacy
+
+    modern = make_task(
+        task_id="t-9",
+        title="Modern",
+        state="todo",
+        created_at="2026-11-28T22:00:00Z",
+        updated_at="2026-11-28T22:00:00Z",
+        revision=42,
+    )
+    rendered = format_task(modern)
+    assert "revision: 42\n" in rendered
+    assert parse_task(rendered, expected_id="t-9") == modern
+
+    for bad_rev in (
+        "revision: -1",
+        "revision: 01",
+        'revision: "1"',
+        "revision: '1'",
+        "revision: 1.0",
+        "revision: true",
+        "revision: ",
+        "revision: 1\t",
+        "revision: \u00a01",
+        f"revision: {'9' * 5000}",
+        "revision: 1\nrevision: 2",
+    ):
+        raw = _frontmatter("title: Bad", "state: todo", bad_rev)
+        with pytest.raises(ValidationError):
+            parse_task(raw, expected_id="t-1")

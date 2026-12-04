@@ -69,6 +69,7 @@ def _format_show(task: Task) -> str:
         lines.append(f"ask: {task.ask}")
     lines.append(f"created_at: {task.created_at}")
     lines.append(f"updated_at: {task.updated_at}")
+    lines.append(f"revision: {task.revision}")
     header = "\n".join(lines)
     if not task.body:
         return header + "\n"
@@ -165,8 +166,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     update_p.add_argument("--body", help="Replacement body, or '-' for stdin.")
     update_p.add_argument(
-        "--expected-updated-at",
-        help="Require the task's current updated_at to match before updating.",
+        "--expected-revision",
+        type=int,
+        help="Require the task's current revision to match before updating.",
     )
     update_p.add_argument("--json", action="store_true", help="Emit JSON output.")
 
@@ -226,8 +228,10 @@ def _resolve_root(raw: str | None) -> Path:
     return Path(raw).expanduser()
 
 
-def _dump_json(payload: Any, *, sort_keys: bool = False) -> str:
-    return json.dumps(payload, ensure_ascii=False, sort_keys=sort_keys)
+def _dump_json(
+    payload: Any, *, sort_keys: bool = False, ensure_ascii: bool = False
+) -> str:
+    return json.dumps(payload, ensure_ascii=ensure_ascii, sort_keys=sort_keys)
 
 
 _Events = list[TaskEvent]
@@ -298,7 +302,7 @@ def _cmd_update(args: argparse.Namespace, store: TaskStore, events: _Events) -> 
         raise ValidationError("update requires at least one field flag")
     task = store.update(
         args.id,
-        expected_updated_at=args.expected_updated_at,
+        expected_revision=args.expected_revision,
         **kwargs,
     )
     if args.json:
@@ -322,11 +326,11 @@ _TASK_COMMANDS: dict[str, Callable[[argparse.Namespace, TaskStore, _Events], Non
 
 
 def _emit_line(event: TaskEvent) -> None:
-    print(_dump_json(event.to_dict()), flush=True)
+    print(_dump_json(event.to_dict(), ensure_ascii=True), flush=True)
 
 
 def _emit_rollup(rollup: dict[str, str]) -> None:
-    print(_dump_json(rollup, sort_keys=True), flush=True)
+    print(_dump_json(rollup, sort_keys=True, ensure_ascii=True), flush=True)
 
 
 def _report_error(path: Path, exc: Exception) -> None:

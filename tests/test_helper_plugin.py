@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
+
+import pytest
 
 from anytask import helper_plugin
 
@@ -54,7 +57,11 @@ def test_preamble_language_default_and_override() -> None:
     assert "include_done: true" in default_text
     assert "limit <= 25" in default_text
     assert "clear_status: true" in default_text
-    assert "expected_updated_at" in default_text
+    assert "expected_revision" in default_text
+    assert "expected_updated_at" not in default_text
+    assert "thread_key" in default_text
+    assert "t3_thread_id" in default_text
+    assert "stale status" in default_text
     assert '{"nudge": null}' in default_text
     assert '{"nudge": "missing_card"}' in default_text
     assert '{"nudge": "stale_card"}' in default_text
@@ -66,7 +73,7 @@ def test_preamble_language_default_and_override() -> None:
     zh_text = helper_plugin.PLUGIN.preamble(zh_ctx)
     assert "in Simplified Chinese" in zh_text
     assert "the user's language" not in zh_text
-    assert "expected_updated_at" in zh_text
+    assert "expected_revision" in zh_text
 
 
 def test_prompt_skips_and_windowing(tmp_path: Path) -> None:
@@ -99,6 +106,7 @@ def test_prompt_skips_and_windowing(tmp_path: Path) -> None:
         text = plugin.prompt(_Ctx((ev,), _Cursor(tx, total, total * 3, seen), {}))
         assert text is not None
         assert f"start_line={expected_start}" in text
+        assert "thread_key=\n" in text
         assert "t3_thread_id=\n" in text
         assert f"transcript_path={tx}" in text
         msg_line = next(
@@ -109,28 +117,91 @@ def test_prompt_skips_and_windowing(tmp_path: Path) -> None:
         assert len(msg_line.removeprefix("last_assistant_message=")) == 800
 
 
-def test_handle_parses_nudges_and_options(tmp_path: Path) -> None:
+def test_prompt_thread_key_cmd_resolution_and_fallbacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tx = tmp_path / "s.jsonl"
+    tx.write_text("{}\n" * 5, encoding="utf-8")
+    cursor = _Cursor(tx, 5, 15, 0)
+    plugin = helper_plugin.PLUGIN
+
+    ok_cmd = [
+        sys.executable,
+        "-c",
+        "import sys; print('chat:' + sys.argv[1])",
+        "{thread_id}",
+    ]
+    text = plugin.prompt(_Ctx((_event(),), cursor, {"thread_key_cmd": ok_cmd}))
+    assert text is not None
+    assert "thread_key=chat:th-at\n" in text
+    assert "t3_thread_id=th-at\n" in text
+
+    # Empty t3_thread_id skips placeholder lookup without spawning a process.
+    no_tid = plugin.prompt(
+        _Ctx((_event(t3_thread_id=""),), cursor, {"thread_key_cmd": ok_cmd})
+    )
+    assert no_tid is not None
+    assert "thread_key=\n" in no_tid
+
+    # Non-zero exit, multi-line stdout, empty stdout, invalid config, missing binary.
+    for bad_opts in (
+        {"thread_key_cmd": [sys.executable, "-c", "import sys; sys.exit(1)"]},
+        {"thread_key_cmd": [sys.executable, "-c", "print('a\\nb')"]},
+        {"thread_key_cmd": [sys.executable, "-c", "print('   ')"]},
+        {"thread_key_cmd": "/nonexistent/binary"},
+        {"thread_key_cmd": []},
+        {"thread_key_cmd": [""]},
+        {"thread_key_cmd": [123]},
+        {"thread_key_cmd": ["/nonexistent/anytask-missing-cmd"]},
+    ):
+        out = plugin.prompt(_Ctx((_event(),), cursor, bad_opts))
+        assert out is not None
+        assert "thread_key=\n" in out
+        assert "t3_thread_id=th-at\n" in out
+
+    # Non-UTF-8 stdout is decoded safely with replacement instead of raising.
+    bad_utf8_cmd = [
+        sys.executable,
+        "-c",
+        "import sys; sys.stdout.buffer.write(b'ok\\xff\\n')",
+    ]
+    out_utf8 = plugin.prompt(
+        _Ctx((_event(),), cursor, {"thread_key_cmd": bad_utf8_cmd})
+    )
+    assert out_utf8 is not None
+    assert "thread_key=ok\ufffd\n" in out_utf8
+
+    # Subprocess timeout is swallowed cleanly.
+    def _timeout(*_args: Any, **_kwargs: Any) -> Any:
+        raise subprocess.TimeoutExpired(cmd=["stub"], timeout=2.0)
+
+    monkeypatch.setattr(subprocess, "run", _timeout)
+    out_to = plugin.prompt(_Ctx((_event(),), cursor, {"thread_key_cmd": ok_cmd}))
+    assert out_to is not None
+    assert "thread_key=\n" in out_to
+
+
+def test_handle_strict_json_and_numeric_timing_validation(tmp_path: Path) -> None:
     tx = tmp_path / "s.jsonl"
     plugin = helper_plugin.PLUGIN
     default_ctx = _Ctx((_event(),), _Cursor(tx, 30, 90, 0), {})
 
-    assert plugin.handle(default_ctx, SimpleNamespace(reply='{"nudge": null}')) == ()
-    assert (
-        plugin.handle(
-            default_ctx,
-            SimpleNamespace(
-                reply='Checked "nudge": "missing_card" earlier.\n{"nudge": null}'
-            ),
-        )
-        == ()
-    )
-    assert (
-        plugin.handle(default_ctx, SimpleNamespace(reply='{"nudge": "invented"}')) == ()
-    )
-    assert plugin.handle(default_ctx, SimpleNamespace(reply=None)) == ()
+    for ignored_reply in (
+        None,
+        123,
+        '{"nudge": null}',
+        '{"nudge": ""}',
+        '{"nudge": 42}',
+        '{"nudge": "invented"}',
+        '["missing_card"]',
+        'Checked "nudge": "missing_card" earlier.\n{"nudge": null}',
+        'Done.\n```json\n{"nudge": "stale_card"}\n```',
+        '{"outer": {"nudge": "missing_card"}, "nudge": null}',
+    ):
+        assert plugin.handle(default_ctx, SimpleNamespace(reply=ignored_reply)) == ()
 
     missing_posts = plugin.handle(
-        default_ctx, SimpleNamespace(reply='{"nudge": "missing_card"}')
+        default_ctx, SimpleNamespace(reply='  {"nudge": "missing_card"} \n')
     )
     assert len(missing_posts) == 1
     assert missing_posts[0].key == "missing_card"
@@ -142,8 +213,8 @@ def test_handle_parses_nudges_and_options(tmp_path: Path) -> None:
         (_event(),),
         _Cursor(tx, 30, 90, 0),
         {
-            "nudge_cooldown_s": 900.0,
-            "wake_after_s": 300.0,
+            "nudge_cooldown_s": 900,
+            "wake_after_s": 604800,
             "nudges": {"missing_card": "Custom missing card nudge."},
         },
     )
@@ -152,19 +223,39 @@ def test_handle_parses_nudges_and_options(tmp_path: Path) -> None:
     )
     assert len(overridden) == 1
     assert overridden[0].text == "Custom missing card nudge."
-    assert overridden[0].key == "missing_card"
     assert overridden[0].cooldown_s == 900.0
-    assert overridden[0].wake_after_s == 300.0
+    assert overridden[0].wake_after_s == 604800.0
 
-    fallback = plugin.handle(
-        custom_ctx,
-        SimpleNamespace(reply='Done.\n```json\n{"nudge": "stale_card"}\n```'),
+    # Invalid numeric timings fall back safely to defaults (1800.0 and None).
+    for bad_val in (
+        True,
+        False,
+        "900",
+        -1.0,
+        float("nan"),
+        float("inf"),
+        10**400,
+    ):
+        bad_ctx = _Ctx(
+            (_event(),),
+            _Cursor(tx, 30, 90, 0),
+            {"nudge_cooldown_s": bad_val, "wake_after_s": bad_val},
+        )
+        (post,) = plugin.handle(
+            bad_ctx, SimpleNamespace(reply='{"nudge": "stale_card"}')
+        )
+        assert post.cooldown_s == 1800.0
+        assert post.wake_after_s is None
+
+    over_wake_ctx = _Ctx(
+        (_event(),),
+        _Cursor(tx, 30, 90, 0),
+        {"wake_after_s": 604800.1},
     )
-    assert len(fallback) == 1
-    assert fallback[0].key == "stale_card"
-    assert fallback[0].cooldown_s == 900.0
-    assert fallback[0].wake_after_s == 300.0
-    assert "title or overview" in fallback[0].text.lower()
+    (post_over,) = plugin.handle(
+        over_wake_ctx, SimpleNamespace(reply='{"nudge": "stale_card"}')
+    )
+    assert post_over.wake_after_s is None
 
     disabled_ctx = _Ctx(
         (_event(),),
@@ -175,3 +266,65 @@ def test_handle_parses_nudges_and_options(tmp_path: Path) -> None:
         plugin.handle(disabled_ctx, SimpleNamespace(reply='{"nudge": "missing_card"}'))
         == ()
     )
+    valid_ctx = _Ctx((_event(),), _Cursor(tx, 30, 90, 0), {})
+    assert (
+        plugin.handle(
+            valid_ctx,
+            SimpleNamespace(reply='{"nudge": "missing_card", "extra": NaN}'),
+        )
+        == ()
+    )
+    deep_reply = "[" * 3000 + '{"nudge": "missing_card"}' + "]" * 2999
+    assert plugin.handle(valid_ctx, SimpleNamespace(reply=deep_reply)) == ()
+
+    unicode_sep_cmd = [
+        sys.executable,
+        "-c",
+        "import sys; sys.stdout.write('key1\\u2028key2\\n')",
+    ]
+    sep_ctx = _Ctx(
+        (_event(t3_thread_id="t3-sep"),),
+        _Cursor(tx, 30, 90, 0),
+        {"thread_key_cmd": unicode_sep_cmd},
+    )
+    sep_prompt = plugin.prompt(sep_ctx)
+    assert sep_prompt is not None and "key1" not in sep_prompt
+
+    nbsp_cmd = [
+        sys.executable,
+        "-c",
+        "import sys; sys.stdout.write('\\u00a0thread-nbsp\\u00a0\\n')",
+    ]
+    nbsp_ctx = _Ctx(
+        (_event(t3_thread_id="t3-nbsp"),),
+        _Cursor(tx, 30, 90, 0),
+        {"thread_key_cmd": nbsp_cmd},
+    )
+    nbsp_prompt = plugin.prompt(nbsp_ctx)
+    assert nbsp_prompt is not None and "thread_key=thread-nbsp\n" in nbsp_prompt
+
+    only_nbsp_cmd = [
+        sys.executable,
+        "-c",
+        "import sys; sys.stdout.write('\\u00a0\\n')",
+    ]
+    only_nbsp_ctx = _Ctx(
+        (_event(t3_thread_id="t3-only-nbsp"),),
+        _Cursor(tx, 30, 90, 0),
+        {"thread_key_cmd": only_nbsp_cmd},
+    )
+    only_nbsp_prompt = plugin.prompt(only_nbsp_ctx)
+    assert only_nbsp_prompt is not None and "thread_key=\n" in only_nbsp_prompt
+
+    outer_nl_cmd = [
+        sys.executable,
+        "-c",
+        "import sys; sys.stdout.write('\\n  bridge-key  \\n')",
+    ]
+    outer_nl_ctx = _Ctx(
+        (_event(t3_thread_id="t3-outer-nl"),),
+        _Cursor(tx, 30, 90, 0),
+        {"thread_key_cmd": outer_nl_cmd},
+    )
+    outer_nl_prompt = plugin.prompt(outer_nl_ctx)
+    assert outer_nl_prompt is not None and "thread_key=bridge-key\n" in outer_nl_prompt

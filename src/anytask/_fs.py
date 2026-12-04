@@ -1,18 +1,19 @@
 from __future__ import annotations
 
 import errno
-import fcntl
 import os
 import secrets
 import stat
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from anytask._types import TASK_ID_RE, AnytaskError, ValidationError
 
 _T = TypeVar("_T")
+
+_ROOT_LOCK_NAME = ".anytask.lock"
 
 _MAX_TMP_ATTEMPTS = 128
 _MAX_READ_RETRIES = 8
@@ -56,11 +57,29 @@ def _not_a_dir(root: Path) -> ValidationError:
     return ValidationError(f"task root is not a directory: {root}")
 
 
+def _import_fcntl() -> Any:
+    try:
+        import fcntl
+    except ImportError as exc:
+        raise AnytaskError(
+            "exclusive file locking is unsupported on this platform"
+        ) from exc
+    return fcntl
+
+
 class PinnedDir:
-    def __init__(self, *, dir_fd: int | None, base_dir: Path, root: Path) -> None:
+    def __init__(
+        self,
+        *,
+        dir_fd: int | None,
+        base_dir: Path,
+        root: Path,
+        root_identity: tuple[int, int],
+    ) -> None:
         self._dir_fd = dir_fd
         self._base_dir = base_dir
         self._root = root
+        self._root_identity = root_identity
 
     def _entry_path(self, name: str) -> Path:
         return self._base_dir / name
@@ -69,12 +88,36 @@ class PinnedDir:
         if self._dir_fd is not None:
             os.close(self._dir_fd)
 
-    def list_task_names(self) -> list[str]:
+    def list_entries(self) -> list[str]:
         if self._dir_fd is not None:
-            raw_names = os.listdir(self._dir_fd)
+            return os.listdir(self._dir_fd)
+        return os.listdir(self._base_dir)
+
+    def list_task_names(self) -> list[str]:
+        return [name for name in self.list_entries() if _is_task_filename(name)]
+
+    def verify_root_identity(self) -> None:
+        if self._dir_fd is not None:
+            fst = os.fstat(self._dir_fd)
+            if fst.st_nlink == 0:
+                raise AnytaskError(f"task root was removed: {self._root}")
         else:
-            raw_names = os.listdir(self._base_dir)
-        return [name for name in raw_names if _is_task_filename(name)]
+            try:
+                base_st = os.stat(self._base_dir)
+            except OSError as exc:
+                raise AnytaskError(f"task root is unavailable: {self._root}") from exc
+            if (base_st.st_dev, base_st.st_ino) != self._root_identity:
+                raise AnytaskError(f"task root was replaced during scan: {self._root}")
+        try:
+            current = os.stat(self._root)
+        except FileNotFoundError as exc:
+            raise AnytaskError(f"task root does not exist: {self._root}") from exc
+        except NotADirectoryError as exc:
+            raise _not_a_dir(self._root) from exc
+        if not stat.S_ISDIR(current.st_mode):
+            raise _not_a_dir(self._root)
+        if (current.st_dev, current.st_ino) != self._root_identity:
+            raise AnytaskError(f"task root was replaced during scan: {self._root}")
 
     def scan_task_names(self) -> list[str]:
         try:
@@ -251,17 +294,35 @@ class PinnedDir:
         except OSError:
             pass
 
-    def fsync(self) -> None:
-        if self._dir_fd is None:
+    def fsync(self, strict: bool = False) -> None:
+        if self._dir_fd is not None:
+            try:
+                os.fsync(self._dir_fd)
+            except OSError:
+                if strict:
+                    raise
+            return
+        flags = (
+            os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+        )
+        try:
+            fd = os.open(self._base_dir, flags)
+        except OSError:
+            if strict:
+                raise
             return
         try:
-            os.fsync(self._dir_fd)
+            os.fsync(fd)
         except OSError:
-            pass
+            if strict:
+                raise
+        finally:
+            os.close(fd)
 
     @contextmanager
-    def lock_task(self, task_id: str) -> Generator[None, None, None]:
-        lock_name = f".{task_id}.lock"
+    def lock_root(self) -> Generator[None, None, None]:
+        fcntl = _import_fcntl()
+        lock_name = _ROOT_LOCK_NAME
         flags = (
             os.O_CREAT
             | os.O_RDWR
@@ -337,10 +398,30 @@ def _open_pinned(root: Path) -> PinnedDir | None:
         dir_fd = _probe_root(root, lambda path: os.open(path, _DIR_FLAGS))
         if dir_fd is None:
             return None
-        return PinnedDir(dir_fd=dir_fd, base_dir=root, root=root)
-    if _stat_dir(root) is None:
+        try:
+            st = os.fstat(dir_fd)
+        except BaseException:
+            os.close(dir_fd)
+            raise
+        return PinnedDir(
+            dir_fd=dir_fd,
+            base_dir=root,
+            root=root,
+            root_identity=(st.st_dev, st.st_ino),
+        )
+    st = _stat_dir(root)
+    if st is None:
         return None
-    return PinnedDir(dir_fd=None, base_dir=Path(os.path.realpath(root)), root=root)
+    base_dir = Path(os.path.realpath(root))
+    base_st = _stat_dir(base_dir)
+    if base_st is None or (base_st.st_dev, base_st.st_ino) != (st.st_dev, st.st_ino):
+        raise AnytaskError(f"task root was replaced during open: {root}")
+    return PinnedDir(
+        dir_fd=None,
+        base_dir=base_dir,
+        root=root,
+        root_identity=(st.st_dev, st.st_ino),
+    )
 
 
 @contextmanager
