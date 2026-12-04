@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from anytask._format import format_task, parse_task
-from anytask._fs import PinnedDir, open_root_dir
+from anytask._fs import PinnedDir, _import_fcntl, open_root_dir
 from anytask._types import (
     ENV_ROOT,
     TASK_ID_RE,
@@ -58,6 +58,9 @@ def _highest_seen_id(pinned: PinnedDir) -> int:
     return highest
 
 
+_MAX_SAFE_NEXT_ID = (1 << 63) - 1
+
+
 def _read_next_id(pinned: PinnedDir) -> int | None:
     try:
         raw = pinned.read_regular_text(_NEXT_ID_NAME)
@@ -71,9 +74,12 @@ def _read_next_id(pinned: PinnedDir) -> int | None:
     if _NEXT_ID_RE.fullmatch(stripped) is None:
         raise ValidationError(f"invalid {_NEXT_ID_NAME} counter: {raw!r}")
     try:
-        return int(stripped)
+        value = int(stripped)
     except ValueError as exc:
         raise ValidationError(f"invalid {_NEXT_ID_NAME} counter: {raw!r}") from exc
+    if value > _MAX_SAFE_NEXT_ID:
+        raise ValidationError(f"invalid {_NEXT_ID_NAME} counter: {raw!r}")
+    return value
 
 
 def _write_next_id(pinned: PinnedDir, next_id: int) -> None:
@@ -238,6 +244,7 @@ class TaskStore:
             ask=template.ask,
             body=template.body,
         )
+        _import_fcntl()
         with open_root_dir(self._root, create=True) as pinned:
             assert pinned is not None
             with pinned.lock_root():

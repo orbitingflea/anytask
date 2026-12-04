@@ -356,3 +356,26 @@ def test_invalid_next_id_and_strict_dir_fsync_abort_mutations(
         bad_arg: Any = bad_rev
         with pytest.raises(ValidationError, match="expected_revision"):
             store.update(created.id, status="bad", expected_revision=bad_arg)
+
+    # Oversized 4300-digit revision and .next-id are rejected cleanly as ValidationError.
+    huge_num = "9" * 4300
+    (tmp_path / ".next-id").write_text(f"{huge_num}\n", encoding="ascii")
+    with pytest.raises(ValidationError, match=r"\.next-id"):
+        store.create(overview="O.", title="Too big counter")
+
+    bad_card = tmp_path / "t-99.md"
+    bad_card.write_text(
+        "---\nid: t-99\ntitle: Big\nstate: todo\n"
+        "created_at: 2026-12-01T00:00:00Z\nupdated_at: 2026-12-01T00:00:00Z\n"
+        f"revision: {huge_num}\n---\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValidationError, match="revision"):
+        store.get("t-99")
+
+    # Non-POSIX create() must not create an empty root directory before failing on missing fcntl.
+    new_root = tmp_path / "no-fcntl-root"
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    with pytest.raises(AnytaskError, match="exclusive file locking"):
+        TaskStore(new_root).create(overview="O.", title="Blocked")
+    assert not new_root.exists()

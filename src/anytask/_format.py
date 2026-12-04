@@ -71,14 +71,20 @@ def _parse_scalar(raw: str, field: str) -> str:
     return trimmed
 
 
+_MAX_SAFE_REVISION = (1 << 63) - 1
+
+
 def _parse_revision(raw: str) -> int:
     trimmed = raw.strip(" ")
     if _REVISION_RE.fullmatch(trimmed) is None:
         raise ValidationError(f"invalid revision: {raw!r}")
     try:
-        return int(trimmed)
+        value = int(trimmed)
     except ValueError as exc:
         raise ValidationError(f"invalid revision: {raw!r}") from exc
+    if value > _MAX_SAFE_REVISION:
+        raise ValidationError(f"invalid revision: {raw!r}")
+    return value
 
 
 def format_task(task: Task) -> str:

@@ -4,7 +4,7 @@ import ast
 import os
 import re
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -102,6 +102,23 @@ def _string_arg(call: ast.Call, pos: int, kw_name: str) -> str | None:
     return None
 
 
+def _iter_assigned_pairs(
+    targets: Sequence[ast.expr], value: ast.expr
+) -> list[tuple[str, ast.expr]]:
+    pairs: list[tuple[str, ast.expr]] = []
+    for target in targets:
+        if isinstance(target, ast.Name):
+            pairs.append((target.id, value))
+        elif (
+            isinstance(target, (ast.Tuple, ast.List))
+            and isinstance(value, (ast.Tuple, ast.List))
+            and len(target.elts) == len(value.elts)
+        ):
+            for sub_t, sub_v in zip(target.elts, value.elts, strict=True):
+                pairs.extend(_iter_assigned_pairs([sub_t], sub_v))
+    return pairs
+
+
 def _propagate_aliases(
     nodes: list[ast.AST],
     importlib_names: set[str],
@@ -125,27 +142,27 @@ def _propagate_aliases(
                 targets, value = [node.target], node.value
             else:
                 continue
-            names = [t.id for t in targets if isinstance(t, ast.Name)]
-            if not names:
-                continue
-            if isinstance(value, ast.Name):
-                for bucket in buckets:
-                    if value.id in bucket:
-                        for name in names:
-                            if name not in bucket:
-                                bucket.add(name)
-                                changed = True
-            elif isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name):
-                if value.attr == "import_module" and value.value.id in importlib_names:
-                    for name in names:
-                        if name not in import_module_names:
-                            import_module_names.add(name)
+            for name, val in _iter_assigned_pairs(targets, value):
+                if isinstance(val, ast.Name):
+                    for bucket in buckets:
+                        if val.id in bucket and name not in bucket:
+                            bucket.add(name)
                             changed = True
-                elif value.attr == "__import__" and value.value.id in builtins_names:
-                    for name in names:
-                        if name not in dunder_import_names:
-                            dunder_import_names.add(name)
-                            changed = True
+                elif isinstance(val, ast.Attribute) and isinstance(val.value, ast.Name):
+                    if (
+                        val.attr == "import_module"
+                        and val.value.id in importlib_names
+                        and name not in import_module_names
+                    ):
+                        import_module_names.add(name)
+                        changed = True
+                    elif (
+                        val.attr == "__import__"
+                        and val.value.id in builtins_names
+                        and name not in dunder_import_names
+                    ):
+                        dunder_import_names.add(name)
+                        changed = True
 
 
 def _forbidden_imports_in_python(path: Path) -> set[str]:

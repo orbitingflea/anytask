@@ -101,6 +101,13 @@ class PinnedDir:
             fst = os.fstat(self._dir_fd)
             if fst.st_nlink == 0:
                 raise AnytaskError(f"task root was removed: {self._root}")
+        else:
+            try:
+                base_st = os.stat(self._base_dir)
+            except OSError as exc:
+                raise AnytaskError(f"task root is unavailable: {self._root}") from exc
+            if (base_st.st_dev, base_st.st_ino) != self._root_identity:
+                raise AnytaskError(f"task root was replaced during scan: {self._root}")
         try:
             current = os.stat(self._root)
         except FileNotFoundError as exc:
@@ -405,9 +412,13 @@ def _open_pinned(root: Path) -> PinnedDir | None:
     st = _stat_dir(root)
     if st is None:
         return None
+    base_dir = Path(os.path.realpath(root))
+    base_st = _stat_dir(base_dir)
+    if base_st is None or (base_st.st_dev, base_st.st_ino) != (st.st_dev, st.st_ino):
+        raise AnytaskError(f"task root was replaced during open: {root}")
     return PinnedDir(
         dir_fd=None,
-        base_dir=Path(os.path.realpath(root)),
+        base_dir=base_dir,
         root=root,
         root_identity=(st.st_dev, st.st_ino),
     )
