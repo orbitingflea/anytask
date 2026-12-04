@@ -274,3 +274,5 @@ def test_handle_strict_json_and_numeric_timing_validation(tmp_path: Path) -> Non
         )
         == ()
     )
+    deep_reply = "[" * 3000 + '{"nudge": "missing_card"}' + "]" * 2999
+    assert plugin.handle(valid_ctx, SimpleNamespace(reply=deep_reply)) == ()

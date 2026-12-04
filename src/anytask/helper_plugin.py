@@ -133,7 +133,7 @@ def handle(ctx: Any, record: Any) -> tuple[_Post, ...]:
         return ()
     try:
         parsed = json.loads(reply.strip(), parse_constant=_reject_json_constant)
-    except ValueError:
+    except (ValueError, RecursionError):
         return ()
     if not isinstance(parsed, dict):
         return ()
