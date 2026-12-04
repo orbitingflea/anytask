@@ -315,3 +315,16 @@ def test_handle_strict_json_and_numeric_timing_validation(tmp_path: Path) -> Non
     )
     only_nbsp_prompt = plugin.prompt(only_nbsp_ctx)
     assert only_nbsp_prompt is not None and "thread_key=\n" in only_nbsp_prompt
+
+    outer_nl_cmd = [
+        sys.executable,
+        "-c",
+        "import sys; sys.stdout.write('\\n  bridge-key  \\n')",
+    ]
+    outer_nl_ctx = _Ctx(
+        (_event(t3_thread_id="t3-outer-nl"),),
+        _Cursor(tx, 30, 90, 0),
+        {"thread_key_cmd": outer_nl_cmd},
+    )
+    outer_nl_prompt = plugin.prompt(outer_nl_ctx)
+    assert outer_nl_prompt is not None and "thread_key=bridge-key\n" in outer_nl_prompt
