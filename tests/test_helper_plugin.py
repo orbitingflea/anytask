@@ -289,3 +289,29 @@ def test_handle_strict_json_and_numeric_timing_validation(tmp_path: Path) -> Non
     )
     sep_prompt = plugin.prompt(sep_ctx)
     assert sep_prompt is not None and "key1" not in sep_prompt
+
+    nbsp_cmd = [
+        sys.executable,
+        "-c",
+        "import sys; sys.stdout.write('\\u00a0thread-nbsp\\u00a0\\n')",
+    ]
+    nbsp_ctx = _Ctx(
+        (_event(t3_thread_id="t3-nbsp"),),
+        _Cursor(tx, 30, 90, 0),
+        {"thread_key_cmd": nbsp_cmd},
+    )
+    nbsp_prompt = plugin.prompt(nbsp_ctx)
+    assert nbsp_prompt is not None and "thread_key=thread-nbsp\n" in nbsp_prompt
+
+    only_nbsp_cmd = [
+        sys.executable,
+        "-c",
+        "import sys; sys.stdout.write('\\u00a0\\n')",
+    ]
+    only_nbsp_ctx = _Ctx(
+        (_event(t3_thread_id="t3-only-nbsp"),),
+        _Cursor(tx, 30, 90, 0),
+        {"thread_key_cmd": only_nbsp_cmd},
+    )
+    only_nbsp_prompt = plugin.prompt(only_nbsp_ctx)
+    assert only_nbsp_prompt is not None and "thread_key=\n" in only_nbsp_prompt

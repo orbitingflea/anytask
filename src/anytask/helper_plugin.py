@@ -61,9 +61,13 @@ def _resolve_thread_key(options: Mapping[str, Any], thread_id: str) -> str:
         return ""
     if proc.returncode != 0:
         return ""
-    output = proc.stdout.decode("utf-8", errors="replace").strip(" \t\r\n")
-    lines = output.splitlines()
-    if len(lines) != 1 or lines[0] != output:
+    raw_output = proc.stdout.decode("utf-8", errors="replace")
+    raw_trimmed = raw_output.rstrip("\r\n")
+    lines = raw_trimmed.splitlines()
+    if len(lines) != 1 or lines[0] != raw_trimmed:
+        return ""
+    output = lines[0].strip()
+    if not output:
         return ""
     return output
 
