@@ -302,7 +302,7 @@ def test_invalid_next_id_and_strict_dir_fsync_abort_mutations(
     store = TaskStore(tmp_path)
     created = store.create(overview="O.", title="Keep")
 
-    for bad in ("", "\n", "0\n", "01\n", "-2\n", " 3\n", "3\n\n", "abc\n"):
+    for bad in ("", "\n", "42", "0\n", "01\n", "-2\n", " 3\n", "3\n\n", "abc\n"):
         (tmp_path / ".next-id").write_text(bad, encoding="utf-8")
         with pytest.raises(AnytaskError):
             store.create(overview="O.", title="Fail")

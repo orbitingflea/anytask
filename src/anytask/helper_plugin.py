@@ -123,12 +123,16 @@ def prompt(ctx: Any) -> str | None:
     return str(_TEXT["turn"]).format(**fields)
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"invalid JSON constant: {token}")
+
+
 def handle(ctx: Any, record: Any) -> tuple[_Post, ...]:
     reply = getattr(record, "reply", None)
     if not isinstance(reply, str):
         return ()
     try:
-        parsed = json.loads(reply.strip())
+        parsed = json.loads(reply.strip(), parse_constant=_reject_json_constant)
     except ValueError:
         return ()
     if not isinstance(parsed, dict):

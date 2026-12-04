@@ -266,3 +266,11 @@ def test_handle_strict_json_and_numeric_timing_validation(tmp_path: Path) -> Non
         plugin.handle(disabled_ctx, SimpleNamespace(reply='{"nudge": "missing_card"}'))
         == ()
     )
+    valid_ctx = _Ctx((_event(),), _Cursor(tx, 30, 90, 0), {})
+    assert (
+        plugin.handle(
+            valid_ctx,
+            SimpleNamespace(reply='{"nudge": "missing_card", "extra": NaN}'),
+        )
+        == ()
+    )

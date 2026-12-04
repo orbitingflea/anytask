@@ -65,7 +65,9 @@ def _read_next_id(pinned: PinnedDir) -> int | None:
         return None
     except OSError as exc:
         raise AnytaskError(f"cannot read {_NEXT_ID_NAME}: {exc}") from exc
-    stripped = raw.removesuffix("\n")
+    if not raw.endswith("\n"):
+        raise ValidationError(f"invalid {_NEXT_ID_NAME} counter: {raw!r}")
+    stripped = raw[:-1]
     if _NEXT_ID_RE.fullmatch(stripped) is None:
         raise ValidationError(f"invalid {_NEXT_ID_NAME} counter: {raw!r}")
     try:
