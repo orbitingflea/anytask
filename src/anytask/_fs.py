@@ -288,13 +288,29 @@ class PinnedDir:
             pass
 
     def fsync(self, strict: bool = False) -> None:
-        if self._dir_fd is None:
+        if self._dir_fd is not None:
+            try:
+                os.fsync(self._dir_fd)
+            except OSError:
+                if strict:
+                    raise
             return
+        flags = (
+            os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+        )
         try:
-            os.fsync(self._dir_fd)
+            fd = os.open(self._base_dir, flags)
         except OSError:
             if strict:
                 raise
+            return
+        try:
+            os.fsync(fd)
+        except OSError:
+            if strict:
+                raise
+        finally:
+            os.close(fd)
 
     @contextmanager
     def lock_root(self) -> Generator[None, None, None]:

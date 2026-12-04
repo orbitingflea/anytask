@@ -331,15 +331,24 @@ def test_invalid_next_id_and_strict_dir_fsync_abort_mutations(
         store.delete(created.id)
     assert (tmp_path / f"{created.id}.md").is_file()
 
-    # Verify real PinnedDir.fsync(strict=True) propagates OSError while strict=False ignores it.
+    # Verify real PinnedDir.fsync(strict=True) propagates OSError for both dir_fd and path modes.
     monkeypatch.undo()
     monkeypatch.setattr(os, "fsync", _fail_fsync)
     with _fs.open_root_dir(tmp_path, create=False) as pinned:
         assert pinned is not None
         pinned.fsync()
-        if pinned._dir_fd is not None:
-            with pytest.raises(OSError, match="disk fsync failed"):
-                pinned.fsync(strict=True)
+        with pytest.raises(OSError, match="disk fsync failed"):
+            pinned.fsync(strict=True)
+    st = tmp_path.stat()
+    path_only = _fs.PinnedDir(
+        dir_fd=None,
+        base_dir=tmp_path,
+        root=tmp_path,
+        root_identity=(st.st_dev, st.st_ino),
+    )
+    path_only.fsync()
+    with pytest.raises(OSError, match="disk fsync failed"):
+        path_only.fsync(strict=True)
     monkeypatch.setattr(os, "fsync", real_fsync)
 
     # Validation rejects bool/negative/non-int expected_revision.

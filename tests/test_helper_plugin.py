@@ -276,3 +276,16 @@ def test_handle_strict_json_and_numeric_timing_validation(tmp_path: Path) -> Non
     )
     deep_reply = "[" * 3000 + '{"nudge": "missing_card"}' + "]" * 2999
     assert plugin.handle(valid_ctx, SimpleNamespace(reply=deep_reply)) == ()
+
+    unicode_sep_cmd = [
+        sys.executable,
+        "-c",
+        "import sys; sys.stdout.write('key1\\u2028key2\\n')",
+    ]
+    sep_ctx = _Ctx(
+        (_event(t3_thread_id="t3-sep"),),
+        _Cursor(tx, 30, 90, 0),
+        {"thread_key_cmd": unicode_sep_cmd},
+    )
+    sep_prompt = plugin.prompt(sep_ctx)
+    assert sep_prompt is not None and "key1" not in sep_prompt

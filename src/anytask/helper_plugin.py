@@ -61,8 +61,9 @@ def _resolve_thread_key(options: Mapping[str, Any], thread_id: str) -> str:
         return ""
     if proc.returncode != 0:
         return ""
-    output = proc.stdout.decode("utf-8", errors="replace").strip()
-    if not output or "\n" in output or "\r" in output:
+    output = proc.stdout.decode("utf-8", errors="replace").strip(" \t\r\n")
+    lines = output.splitlines()
+    if len(lines) != 1 or lines[0] != output:
         return ""
     return output
 
