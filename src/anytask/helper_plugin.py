@@ -16,7 +16,9 @@ _DEFAULT_LANGUAGE = "the user's language"
 _DEFAULT_COOLDOWN_S = 1800.0
 _MAX_WAKE_AFTER_S = 604800.0
 _MAX_ASSISTANT_MESSAGE_CHARS = 800
-_TAIL_WINDOW_LINES = 20
+_ASSISTANT_MESSAGE_HEAD_CHARS = 395
+_ASSISTANT_MESSAGE_TAIL_CHARS = 400
+_ASSISTANT_MESSAGE_ELLIPSIS = "\n...\n"
 _THREAD_KEY_TIMEOUT_S = 2.0
 
 _TEXT: dict[str, Any] = tomllib.loads(
@@ -92,18 +94,31 @@ def preamble(ctx: Any) -> str:
     return str(_TEXT["duty"]).format(status_language=language)
 
 
+def _clip_assistant_message(text: str) -> str:
+    if not text.strip():
+        return ""
+    if len(text) <= _MAX_ASSISTANT_MESSAGE_CHARS:
+        return text
+    return (
+        text[:_ASSISTANT_MESSAGE_HEAD_CHARS]
+        + _ASSISTANT_MESSAGE_ELLIPSIS
+        + text[-_ASSISTANT_MESSAGE_TAIL_CHARS:]
+    )
+
+
 def prompt(ctx: Any) -> str | None:
-    cursor = ctx.cursor
     events = ctx.events
-    if not cursor or not cursor.total_lines or not events:
+    if not events:
         return None
     ev = events[-1]
     if ev.get("stop_hook_active"):
         return None
-    start_line = min(
-        max(1, cursor.last_seen_line + 1, cursor.total_lines - _TAIL_WINDOW_LINES),
-        cursor.total_lines,
-    )
+    cursor = ctx.cursor
+    raw_delta = getattr(cursor, "delta", "") if cursor is not None else ""
+    delta = raw_delta if isinstance(raw_delta, str) else ""
+    last_msg = str(ev.get("last_assistant_message") or "")
+    if not delta.strip() and not last_msg.strip():
+        return None
     raw_thread_id = ev.get("t3_thread_id")
     t3_thread_id = raw_thread_id.strip() if isinstance(raw_thread_id, str) else ""
     thread_key = _resolve_thread_key(ctx.options, t3_thread_id)
@@ -112,14 +127,8 @@ def prompt(ctx: Any) -> str | None:
         "thread_key": thread_key,
         "t3_thread_id": t3_thread_id,
         "cwd": ev.get("cwd") or "",
-        "path": cursor.path,
-        "total_lines": cursor.total_lines,
-        "size_bytes": cursor.size_bytes,
-        "last_seen_line": cursor.last_seen_line,
-        "start_line": start_line,
-        "last_assistant_message": str(ev.get("last_assistant_message") or "")[
-            :_MAX_ASSISTANT_MESSAGE_CHARS
-        ],
+        "recent_activity": delta.strip() or "(none)",
+        "last_assistant_message": _clip_assistant_message(last_msg),
     }
     return str(_TEXT["turn"]).format(**fields)
 
