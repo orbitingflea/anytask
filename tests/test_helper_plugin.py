@@ -12,16 +12,25 @@ import pytest
 from anytask import helper_plugin
 
 
-class _Cursor(NamedTuple):
+class _LegacyCursor(NamedTuple):
     path: Path
     total_lines: int
     size_bytes: int
     last_seen_line: int
 
 
+class _Cursor(NamedTuple):
+    path: Path
+    total_lines: int
+    size_bytes: int
+    last_seen_line: int
+    committed_line: int = 0
+    delta: Any = ""
+
+
 class _Ctx(NamedTuple):
     events: tuple[Mapping[str, Any], ...]
-    cursor: _Cursor | None
+    cursor: _Cursor | _LegacyCursor | None
     options: Mapping[str, Any]
 
 
@@ -55,7 +64,11 @@ def test_preamble_language_default_and_override() -> None:
     default_text = helper_plugin.PLUGIN.preamble(default_ctx)
     assert "in the user's language" in default_text
     assert "include_done: true" in default_text
-    assert "limit <= 25" in default_text
+    assert "Read" not in default_text
+    assert "start_line" not in default_text
+    assert "limit <= 25" not in default_text
+    assert "recent_activity" in default_text
+    assert "last_assistant_message" in default_text
     assert "clear_status: true" in default_text
     assert "expected_revision" in default_text
     assert "expected_updated_at" not in default_text
@@ -76,45 +89,105 @@ def test_preamble_language_default_and_override() -> None:
     assert "expected_revision" in zh_text
 
 
-def test_prompt_skips_and_windowing(tmp_path: Path) -> None:
+def test_prompt_skips_delta_fallback_and_clipping(tmp_path: Path) -> None:
     tx = tmp_path / "s.jsonl"
     tx.write_text("{}\n" * 30, encoding="utf-8")
     plugin = helper_plugin.PLUGIN
 
-    assert plugin.prompt(_Ctx((_event(),), None, {})) is None
-    assert plugin.prompt(_Ctx((), _Cursor(tx, 30, 90, 0), {})) is None
-    assert plugin.prompt(_Ctx((_event(),), _Cursor(tx, 0, 0, 0), {})) is None
+    # Skips: no events, stop_hook_active, or both delta and last_assistant_message empty.
+    assert plugin.prompt(_Ctx((), _Cursor(tx, 30, 90, 0, 30, "User: hi"), {})) is None
     assert (
         plugin.prompt(
-            _Ctx((_event(stop_hook_active=True),), _Cursor(tx, 30, 90, 0), {})
+            _Ctx(
+                (_event(stop_hook_active=True, last_assistant_message="Done"),),
+                _Cursor(tx, 30, 90, 0, 30, "User: hi"),
+                {},
+            )
         )
         is None
     )
+    assert plugin.prompt(_Ctx((_event(),), None, {})) is None
+    assert plugin.prompt(_Ctx((_event(),), _LegacyCursor(tx, 30, 90, 0), {})) is None
+    assert plugin.prompt(_Ctx((_event(),), _Cursor(tx, 0, 0, 0, 0, ""), {})) is None
+    assert (
+        plugin.prompt(
+            _Ctx(
+                (_event(last_assistant_message="   \n\t "),),
+                _Cursor(tx, 30, 90, 0, 30, " \n "),
+                {},
+            )
+        )
+        is None
+    )
+    assert plugin.prompt(_Ctx((_event(),), _Cursor(tx, 30, 90, 0, 30, 123), {})) is None
 
-    cases = [
-        (5, 0, 1),
-        (30, 0, 10),
-        (40, 30, 31),
-        (40, 40, 40),
-        (100, 30, 80),
-    ]
-    for total, seen, expected_start in cases:
-        ev = _event(
-            t3_thread_id=None,
-            last_assistant_message="{" + "a" * 950 + "}",
+    # Cursor None or total_lines == 0 still emits when last_assistant_message is present.
+    for cursor in (
+        None,
+        _LegacyCursor(tx, 0, 0, 0),
+        _Cursor(tx, 0, 0, 0, 0, ""),
+        _Cursor(tx, 0, 0, 0, 0, ["not", "a", "str"]),
+    ):
+        text = plugin.prompt(
+            _Ctx((_event(last_assistant_message="Finished task."),), cursor, {})
         )
-        text = plugin.prompt(_Ctx((ev,), _Cursor(tx, total, total * 3, seen), {}))
         assert text is not None
-        assert f"start_line={expected_start}" in text
-        assert "thread_key=\n" in text
-        assert "t3_thread_id=\n" in text
-        assert f"transcript_path={tx}" in text
-        msg_line = next(
-            line
-            for line in text.splitlines()
-            if line.startswith("last_assistant_message=")
+        assert "recent_activity:\n(none)\n" in text
+        assert "last_assistant_message:\nFinished task.\n" in text
+        for dropped in (
+            "transcript_path=",
+            "total_lines=",
+            "size_bytes=",
+            "last_seen_line=",
+            "start_line=",
+        ):
+            assert dropped not in text
+
+    # Delta present with empty or long whitespace-only last_assistant_message.
+    for blank_msg in ("", " " * 900):
+        delta_only = plugin.prompt(
+            _Ctx(
+                (_event(t3_thread_id=None, last_assistant_message=blank_msg),),
+                _Cursor(tx, 0, 0, 0, 0, "  User: build {x}\nAssistant: running  \n"),
+                {},
+            )
         )
-        assert len(msg_line.removeprefix("last_assistant_message=")) == 800
+        assert delta_only is not None
+        assert "thread_key=\n" in delta_only
+        assert "t3_thread_id=\n" in delta_only
+        assert "recent_activity:\nUser: build {x}\nAssistant: running\n" in delta_only
+        assert delta_only.endswith("last_assistant_message:\n\n")
+
+    # Exact 800-char last_assistant_message stays unclipped.
+    exact_800 = "H" * 400 + "T" * 400
+    exact_prompt = plugin.prompt(
+        _Ctx(
+            (_event(last_assistant_message=exact_800),),
+            _Cursor(tx, 10, 30, 0, 10, "User: check"),
+            {},
+        )
+    )
+    assert exact_prompt is not None
+    exact_msg = exact_prompt.split("last_assistant_message:\n", 1)[1].removesuffix("\n")
+    assert exact_msg == exact_800
+    assert len(exact_msg) == 800
+
+    # Over-800-char message keeps first 395 + "\n...\n" + last 400 (total 800).
+    long_msg = "{" + "H" * 394 + "M" * 50 + "T" * 399 + "}"
+    clipped_prompt = plugin.prompt(
+        _Ctx(
+            (_event(last_assistant_message=long_msg),),
+            _Cursor(tx, 10, 30, 0, 10, "User: check"),
+            {},
+        )
+    )
+    assert clipped_prompt is not None
+    clipped_msg = clipped_prompt.split("last_assistant_message:\n", 1)[1].removesuffix(
+        "\n"
+    )
+    assert clipped_msg == "{" + "H" * 394 + "\n...\n" + "T" * 399 + "}"
+    assert len(clipped_msg) == 800
+    assert "M" not in clipped_msg
 
 
 def test_prompt_thread_key_cmd_resolution_and_fallbacks(
@@ -122,7 +195,7 @@ def test_prompt_thread_key_cmd_resolution_and_fallbacks(
 ) -> None:
     tx = tmp_path / "s.jsonl"
     tx.write_text("{}\n" * 5, encoding="utf-8")
-    cursor = _Cursor(tx, 5, 15, 0)
+    cursor = _Cursor(tx, 5, 15, 0, 5, "User: hi")
     plugin = helper_plugin.PLUGIN
 
     ok_cmd = [
@@ -284,7 +357,7 @@ def test_handle_strict_json_and_numeric_timing_validation(tmp_path: Path) -> Non
     ]
     sep_ctx = _Ctx(
         (_event(t3_thread_id="t3-sep"),),
-        _Cursor(tx, 30, 90, 0),
+        _Cursor(tx, 30, 90, 0, 30, "User: hi"),
         {"thread_key_cmd": unicode_sep_cmd},
     )
     sep_prompt = plugin.prompt(sep_ctx)
@@ -297,7 +370,7 @@ def test_handle_strict_json_and_numeric_timing_validation(tmp_path: Path) -> Non
     ]
     nbsp_ctx = _Ctx(
         (_event(t3_thread_id="t3-nbsp"),),
-        _Cursor(tx, 30, 90, 0),
+        _Cursor(tx, 30, 90, 0, 30, "User: hi"),
         {"thread_key_cmd": nbsp_cmd},
     )
     nbsp_prompt = plugin.prompt(nbsp_ctx)
@@ -310,7 +383,7 @@ def test_handle_strict_json_and_numeric_timing_validation(tmp_path: Path) -> Non
     ]
     only_nbsp_ctx = _Ctx(
         (_event(t3_thread_id="t3-only-nbsp"),),
-        _Cursor(tx, 30, 90, 0),
+        _Cursor(tx, 30, 90, 0, 30, "User: hi"),
         {"thread_key_cmd": only_nbsp_cmd},
     )
     only_nbsp_prompt = plugin.prompt(only_nbsp_ctx)
@@ -323,7 +396,7 @@ def test_handle_strict_json_and_numeric_timing_validation(tmp_path: Path) -> Non
     ]
     outer_nl_ctx = _Ctx(
         (_event(t3_thread_id="t3-outer-nl"),),
-        _Cursor(tx, 30, 90, 0),
+        _Cursor(tx, 30, 90, 0, 30, "User: hi"),
         {"thread_key_cmd": outer_nl_cmd},
     )
     outer_nl_prompt = plugin.prompt(outer_nl_ctx)
