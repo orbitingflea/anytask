@@ -140,6 +140,43 @@ def test_list_and_show_tasks(root: Path) -> None:
     assert shown == TaskStore(root).get("t-1").to_dict()
 
 
+def test_list_tasks_omits_body_while_show_and_to_dict_keep_it(tmp_path: Path) -> None:
+    store = TaskStore(tmp_path)
+    body = "x" * 2_000
+    t1 = store.create(
+        title="Open",
+        overview="Open overview.",
+        state="in_progress",
+        status="running",
+        thread_key="th-1",
+        projects=["core"],
+        body=body,
+    )
+    t2 = store.create(
+        title="Closed",
+        overview="Closed overview.",
+        state="done",
+        thread_key="th-1",
+        body="done body",
+    )
+    assert t1.to_dict()["body"] == body
+    assert t2.to_dict()["body"] == "done body"
+
+    listed = _tool_ok(tmp_path, "list_tasks", {"include_done": True})
+    by_id = {item["id"]: item for item in listed}
+    assert set(by_id) == {"t-1", "t-2"}
+    for task in (t1, t2):
+        expected = task.to_dict()
+        del expected["body"]
+        assert "body" not in by_id[task.id]
+        assert by_id[task.id] == expected
+
+    (open_item,) = _tool_ok(tmp_path, "list_tasks", {"thread_key": "th-1"})
+    assert "body" not in open_item
+    assert open_item["id"] == "t-1"
+    assert _tool_ok(tmp_path, "show_task", {"task_id": "t-1"}) == t1.to_dict()
+
+
 def test_update_task_state_round_trip(root: Path) -> None:
     event = _tool_ok(
         root,

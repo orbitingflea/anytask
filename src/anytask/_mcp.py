@@ -88,7 +88,7 @@ def _list_tasks(root: Path, arguments: _Json) -> Any:
         {"include_done": bool, "state": str, "project": str, "thread_key": str},
     )
     tasks = TaskStore(root).list(**arguments)
-    return [task.to_dict() for task in tasks]
+    return [{k: v for k, v in task.to_dict().items() if k != "body"} for task in tasks]
 
 
 def _show_task(root: Path, arguments: _Json) -> Any:
@@ -133,7 +133,10 @@ def _update_task_state(root: Path, arguments: _Json) -> Any:
 
 _TOOLS: dict[str, tuple[str, _Json, _Handler]] = {
     "list_tasks": (
-        "List tasks with optional filters (hides done tasks by default).",
+        (
+            "List task summaries without body "
+            "(hides done tasks by default; use show_task for body)."
+        ),
         _schema(
             {
                 "include_done": {
